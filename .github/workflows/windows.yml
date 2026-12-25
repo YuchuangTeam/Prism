@@ -1,0 +1,50 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install NSIS
+        shell: powershell
+        run: choco install nsis --yes --no-progress
+      - name: Build installer
+        shell: powershell
+        run: .\tools\Publish.ps1
+      - name: Test frontend
+        shell: powershell
+        run: |
+          npm.cmd test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test runtime
+        shell: powershell
+        run: |
+          .\stage\runtime\control\python\python.exe -B tests\downloads.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\stage\runtime\control\python\python.exe -B tests\model_removal.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\stage\runtime\node\node.exe tests\runtime-storage.mjs .\stage\runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test Windows logic
+        shell: powershell
+        run: |
+          dotnet publish tests\Prism.Tests.csproj -c Release -o test-release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\test-release\Prism.Tests.exe qa offline
+          exit $LASTEXITCODE

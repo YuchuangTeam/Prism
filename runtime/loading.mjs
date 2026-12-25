@@ -1,0 +1,75 @@
+// Only send model-specific controls to the WebView. Engine arguments, paths,
+// secrets and environment variables always stay inside Control.
+const common=['parallel','idle_unload_s','engine_silence_s','reasoning_budget_tokens','fit_max_tokens',
+  'vram_reserve_mib','api_monitor','anthropic_thinking']
+const sampling=['temperature','top_p','top_k','min_p','repetition_penalty','seed']
+const efforts={glimmer:'glimmer_effort',deepseek41:'dsv41_effort',nemochonk:'nemo_effort','qwen4-35b-a3b':'effort','ling-3.2-air':'thinking'}
+export const familyOf=(state,m)=>m.base_family||state.catalog?.families?.find(f=>f.sizes.some(v=>v.id===m.model))?.family||m.family
+
+// A quantization label is not unique, even within a displayed family. Recheck
+// the exact installation after the dialog, then let Control handle shared files.
+export async function removeModel(native,args){
+  const {model,family,version,expected,confirmed}=args
+  if(confirmed!==true||!model||!family||!version||!Array.isArray(expected))throw Error('请先确认要移除的模型版本。')
+  await native.refresh(true)
+  const state=native.state()
+  const source=state.catalog?.families?.find(f=>f.family===family)
+  const variant=source?.sizes.find(v=>v.id===model&&v.model===version)
+  const entry=state.installed?.models?.find(m=>m.model===model)
+  if(state.error||!variant||!entry||entry.custom||!(entry.ready||variant.installed))
+    throw Error('模型目录已变更，请刷新后再试。')
+  if((entry.sharedBytes??0)!==(args.sharedBytes??0)||(entry.removableGb??null)!==(args.removableGb??null))
+    throw Error('模型文件已变更，请重新确认。')
+  const ids=state.instances.map(i=>i.id)
+  if(ids.length!==expected.length||ids.some(id=>!expected.includes(id)))
+    throw Error('运行中的模型已变更，请重新确认。')
+  return native.operation('remove',{model})
+}
+
+export function loadFields(native,m){
+  const state=native.state(), family=familyOf(state,m)
+  const saved=native.settings(m.model).values
+  const q4=family==='qwen4-35b-a3b'
+  const fast=['qwen','swift','coder','unsloth','gyro','nvfp4'].includes(family)
+  const draft=q4?'q4_mtp':Object.hasOwn(efforts,family)?'ling_mtp':fast?'drafting':null
+  const vision=m.images==='yes'||m.visionPrepared||m.picturesMissing||m.visionChosen
+  const keys=[...common]
+  if(draft)keys.push(draft)
+  if(q4&&m.q4Loop!=null)keys.push('q4_loop')
+  if(family==='ling-3.2-air')keys.push('ling_skip')
+  if(fast)keys.push('prompt_cache_spread','vram_elastic')
+  if(Object.hasOwn(efforts,family))keys.push(efforts[family])
+  if(vision)keys.push('vision_tokens','vision_min_tokens')
+  if(state.hardware?.gpus?.filter(g=>g.usable!==false).length>1)keys.push('gpu_order','split_skip_if_fits')
+  const result={resourceProfile:m.resourceProfile==='work'?'work':'performance'}
+  if(vision)result.vision=m.visionEnabled!==false
+  for(const key of keys)result[key]=saved[key]??null
+  if(draft)result[draft]??=(draft==='drafting'?m.drafting:m.lingMtp)??'auto'
+  for(const key of sampling)result[key]=saved.sampling?.[key]??null
+  return result
+}
+
+export function loadArguments(native,m,changes,validate){
+  if(!changes||!Object.keys(changes).length)return {}
+  const fields=loadFields(native,m), args={}, values={}
+  for(const [key,value] of Object.entries(changes)){
+    if(!Object.hasOwn(fields,key))throw Error('此模型不支持该加载选项。')
+    if(key==='vision'){
+      if(typeof value!=='boolean')throw Error('无效的图片识别选项。')
+      args.vision=value?'yes':'no'
+    }else if(key==='resourceProfile'){
+      if(!['performance','work'].includes(value))throw Error('请选择电脑资源分配方式。')
+      args.resourceProfile=value
+    }else if(sampling.includes(key)){
+      values.sampling??={...native.settings(m.model).values.sampling}
+      if(value==null)delete values.sampling[key]
+      else values.sampling[key]=value
+    }else values[key]=value
+  }
+  if(Object.hasOwn(values,'q4_mtp')&&values.q4_mtp==='dflash2'||values.drafting==='dflash2')args.downloadDrafter=true
+  const effective={...fields,...changes}
+  if(effective.vision_tokens!=null&&effective.vision_min_tokens>effective.vision_tokens)
+    throw Error('图片最小词元数不应超过最大值。')
+  if(Object.keys(values).length)args.values=validate(values)
+  return args
+}

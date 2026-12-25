@@ -1,0 +1,21 @@
+.service-key-row .field-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.service-key-row .grow small{font-family:var(--mono);letter-spacing:.35px;font-size:11.5px;line-height:16px}
+.service-key-empty,.service-key-row[data-enabled=false] .field-name,.service-key-row[data-enabled=false] small{color:var(--dim)}
+.key-status,.key-actions{display:flex;align-items:center;flex:none}
+.key-status{gap:10px}
+.key-actions{gap:3px;padding-left:11px;border-left:1px solid var(--line);margin-left:4px}
+.key-actions button:last-child:hover{color:var(--red);background:color-mix(in srgb,var(--red) 8%,transparent)}
+dialog.service-key-editor{width:min(440px,calc(100vw - 44px))}
+.service-key-editor .dialog-body{display:grid;gap:16px;padding-top:14px}
+.service-key-editor label,.service-key-editor .key-method{display:grid;gap:6px;min-width:0;color:var(--text)}
+.service-key-editor .segments{display:flex}
+.service-key-editor .segments button{flex:1;padding-inline:6px}
+.service-key-editor .key{width:100%;margin-top:4px}
+.service-key-editor .key-method small{margin-top:2px;line-height:1.6}
+.service-key-editor input{width:100%;min-width:0}
+.service-key-editor .error{margin:0}
+@media(max-width:780px){
+  .key-status small{display:none}
+  .key-actions{gap:0;padding-left:4px;margin-left:0}
+  .service-key-row{gap:8px}
+}

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <OutputType>WinExe</OutputType>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.3.18</Version>
+    <AssemblyName>Prism</AssemblyName>
+    <Product>Prism</Product>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Drawing;System.Windows.Forms" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4022.49"/>
+    <Content Include="www/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(BaseIntermediateOutputPath)media/Prism.Media.dll" CopyToOutputDirectory="PreserveNewest" Link="Prism.Media.dll" />
+    <InternalsVisibleTo Include="Prism.Tests"/>
+  </ItemGroup>
+  <Target Name="CompileMedia" BeforeTargets="PrepareForBuild" Inputs="Media.cpp;../tools/media.cmd" Outputs="$(BaseIntermediateOutputPath)media/Prism.Media.dll">
+    <Error Condition="!Exists('www/index.html')" Text="Run npm ci and npm run build before dotnet build."/>
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\..\tools\media.cmd&quot; &quot;$(MSBuildProjectDirectory)\$(BaseIntermediateOutputPath)media&quot;"/>
+  </Target>
+</Project>

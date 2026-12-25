@@ -1,0 +1,25 @@
+:root{--pine:#507560;--slate:#232b39}
+:root[data-theme=dark]{--pine:#8ac2a0;--slate:#d8dfeb}
+.workspace-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;padding-bottom:4px}
+.workspace-fields .field-label{display:block;color:var(--text);font-size:12.5px;font-weight:500;line-height:19px}
+.workspace-fields .dialog-name{font-weight:400;height:30px;margin:6px 0 0;padding:5px 10px;border-color:var(--line)}
+.workspace-fields .dialog-name:is(:focus,:hover){border-color:color-mix(in srgb,var(--dim) 47%,var(--border))}
+.folder-picker{border:1px dashed var(--border);margin-top:6px;border-radius:9px;overflow:auto;max-height:148px}
+.folder-picker:has(.add-folder:hover){border-color:color-mix(in srgb,var(--blue) 48%,var(--line))}
+.add-folder{width:100%;height:116px;gap:7px;font-size:12.5px}
+.add-folder:not(:disabled):hover{background:color-mix(in srgb,var(--blue) 4%,var(--canvas));color:var(--blue)}
+.folder-picker.populated{padding:4px 6px}
+.populated .add-folder{height:32px;color:var(--blue)}
+.source-folder{display:flex;align-items:center;gap:8px;padding:3px 2px 3px 6px;font-size:12.5px;color:var(--text)}
+.source-folder+.source-folder{border-top:1px solid var(--line)}
+.source-folder .grow{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.source-folder .glyph{width:24px;height:24px}
+.folder-picker svg{width:15px;height:15px}
+.workspace-palette{display:grid;grid-template-columns:repeat(15,28px);justify-content:space-between;gap:5px 0;margin-top:6px}
+.workspace-palette button{height:28px;color:var(--sub);background:var(--soft);border:1px solid transparent;border-radius:6px}
+.workspace-palette button:hover{background:var(--line);color:var(--ink)}
+.workspace-palette button[aria-pressed=true]{border-color:var(--blue);color:var(--ink);background:color-mix(in srgb,var(--blue) 7%,var(--canvas))}
+.workspace-palette svg{width:15px;height:15px}
+.workspace-palette i{display:block;width:14px;height:14px;border-radius:50%}
+@media(max-width:566px){.workspace-palette{grid-template-columns:repeat(auto-fill,minmax(28px,1fr));gap:5px}}
+@media(max-height:570px){.workspace-fields{gap:13px}.add-folder{height:85px}.folder-picker{max-height:103px}}

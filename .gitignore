@@ -1,0 +1,31 @@
+# Dependencies and generated builds
+node_modules/
+**/bin/
+**/obj/
+app/www/
+stage/
+dist/
+test-release/
+.cache/
+__pycache__/
+*.py[cod]
+.local/
+/screens/
+vendor/
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+*.user
+*.suo
+.vs/
+*.pfx
+*.p12
+*.key
+*.pem
+*.log
+
+# Operating system files
+.DS_Store
+Thumbs.db
