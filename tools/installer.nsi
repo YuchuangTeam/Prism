@@ -1,17 +1,20 @@
-Unicode True
+﻿Unicode True
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !ifndef PRISM_VERSION
   !error "Pass /DPRISM_VERSION through tools/Publish.ps1"
 !endif
+!ifndef PRISM_ROOT
+  !error "Pass /DPRISM_ROOT through tools/Publish.ps1"
+!endif
 !define VERSION "${PRISM_VERSION}"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Prism.Prism"
-!define MUI_ICON "../app/app.ico"
-!define MUI_UNICON "../app/app.ico"
+!define MUI_ICON "${PRISM_ROOT}\app\app.ico"
+!define MUI_UNICON "${PRISM_ROOT}\app\app.ico"
 Name "Prism"
 Caption "Prism ${VERSION} 安装"
-OutFile "../dist/Prism-${VERSION}-win-x64-setup.exe"
+OutFile "${PRISM_ROOT}\dist\Prism-${VERSION}-win-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Prism"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -71,7 +74,7 @@ Section "Prism"
     CreateDirectory "$LOCALAPPDATA\Prism\Models"
   ${EndIf}
   SetOutPath "$INSTDIR"
-  File /r /x .DS_Store /x "*.pdb" "../stage/*"
+  File /r /x .DS_Store /x "*.pdb" "${PRISM_ROOT}\stage\*"
   Delete "$INSTDIR\Markdig.dll"
   Delete "$INSTDIR\Licenses\Markdig.txt"
   Delete "$INSTDIR\Licenses\lucide.txt"
