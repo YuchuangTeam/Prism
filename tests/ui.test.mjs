@@ -3864,6 +3864,8 @@ test("goal meter updates at the final answer before review and survives a pause 
   assert.equal(await meter.innerText(),"20")
   await meter.hover()
   await page.getByRole("tooltip").filter({hasText:"已执行0轮/最多20轮"}).waitFor()
+  // A queued scroll event from the streaming reply can arrive after hover.
+  await page.locator(".thread").dispatchEvent("scroll")
   await page.evaluate(()=>{
     window.stream("goalRoundCompleted",1)
     window.stream("reviewing",true)
