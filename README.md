@@ -49,6 +49,8 @@ npm.cmd test
 
 The installer and checksum are written to `dist/`. Build outputs and downloaded dependencies are excluded from Git. See the [build and test guide](README.zh-CN.md#构建和验证) for additional checks.
 
+GitHub Actions also builds from source on Windows. After the tests pass, download the **Prism-Windows-x64** artifact from the [Windows workflow](https://github.com/YuchuangTeam/Prism/actions/workflows/windows.yml). Pushing a version tag such as `v0.3.32` publishes that run's installer and checksum to GitHub Releases. The tag must match the version in `app/Prism.csproj`. Use an annotated tag for the release notes.
+
 ## Repository layout
 
 | Path | Contents |

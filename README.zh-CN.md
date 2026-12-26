@@ -2,7 +2,7 @@
 
 [返回项目首页](README.md)
 
-发布时可将安装包及 SHA-256 校验文件上传至 GitHub Releases。
+正式版可在 [GitHub Releases](https://github.com/YuchuangTeam/Prism/releases) 下载安装包和 SHA-256 校验文件。
 
 Windows x64 版 0.3.32 内置 Strata Control、推理服务适配器、Python 和 Node.js。日常聊天、下载模型、管理引擎和提供 API 都可在 Prism 完成。无需安装 Strata Desktop、Qoder、OpenCode 或旧版 Prism Engine。
 
@@ -181,6 +181,8 @@ Set-Location "$env:LOCALAPPDATA\Programs\Prism"
 ~~~
 
 ## 构建和验证
+
+[Windows 工作流](https://github.com/YuchuangTeam/Prism/actions/workflows/windows.yml) 会在 GitHub 的 Windows 环境从源码打包。测试通过后，打开对应运行记录，在 Artifacts 中下载 `Prism-Windows-x64`。普通提交只保存构建产物。推送与 `app/Prism.csproj` 版本一致的标签（如 `v0.3.32`）时，工作流会校验并将同一次构建生成的安装包和校验文件发布到 GitHub Releases。可用附注标签填写版本说明。
 
 从本目录构建 Windows x64 版。需要 Node.js 22 或 24、.NET 8 SDK、Visual Studio C++ x64 构建工具与 Windows SDK、NSIS 3。首次构建需要联网下载 Strata Control 和 Node.js。脚本按 [依赖清单](tools/dependencies.json) 固定版本并校验 SHA-256，重新生成 `stage`，写入 `dist` 安装包和校验文件。
 
