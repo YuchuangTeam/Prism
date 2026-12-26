@@ -1,22 +1,25 @@
+import {featureIcons} from "./Icons"
 import {tr} from "./i18n"
 import {useLayoutEffect,useState,useRef,type KeyboardEvent,type RefObject} from "react"
 import {createPortal} from "react-dom"
-import {Box,ChevronRight,Paperclip,Search,ShieldCheck,SquarePen} from "lucide-react"
+import {ChevronRight,Paperclip,Search,SquarePen} from "lucide-react"
 
 const commands=()=>[
   ["new",tr("新对话"),tr("开始一段新对话"),SquarePen],
+  ["goal",tr("目标"),tr("持续推进任务，直到完成"),featureIcons.goal],
   ["search",tr("搜索对话"),tr("查找历史对话"),Search],
   ["attach",tr("添加附件"),tr("选择文件或图片"),Paperclip],
-  ["model",tr("模型"),tr("切换模型和思考强度"),Box],
-  ["permission",tr("权限"),tr("切换本次对话的授权模式"),ShieldCheck]
+  ["model",tr("模型"),tr("切换模型和思考强度"),featureIcons.models],
+  ["permission",tr("权限"),tr("切换本次对话的授权模式"),featureIcons.tools]
 ] as const
 export type Command=ReturnType<typeof commands>[number][0]
-export function useSlash(input:RefObject<HTMLTextAreaElement|null>,draft:string,busy:boolean,run:(key:Command)=>void){
+export function useSlash(input:RefObject<HTMLTextAreaElement|null>,draft:string,busy:boolean,run:(key:Command)=>void,canComposeGoal:boolean){
   const [show,visible]=useState(false),[active,highlight]=useState(0)
   const menu=useRef<HTMLDivElement>(null)
   const term=draft.slice(1).toLowerCase()
   const list=show&&/^\/[^/\s]*$/.test(draft)?commands().filter(([id,label,hint])=>
-    (!busy||id==="attach")&&[id,label,hint].some(x=>x.toLowerCase().includes(term))):[]
+    (id!=="goal"||canComposeGoal)&&(!busy||id==="attach"||id==="permission"||id==="model")&&
+    [id,label,hint,...(id==="goal"?["目标"]:[])].some(x=>x.toLowerCase().includes(term))):[]
   const open=list.length>0,index=Math.min(active,list.length-1)
   useLayoutEffect(()=>{
     if(!open)return

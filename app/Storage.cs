@@ -16,11 +16,14 @@ internal sealed class Settings {
     public byte[]? ProtectedLabels {get;set;}
     public int Port {get;set;} = 42763;
     public bool Lan {get;set;}
-    public Dictionary<string,string> Rules {get;set;} = new() {
-        ["web_fetch"]="allow", ["calculate"]="allow", ["get_current_time"]="allow"
-    };
-    public Dictionary<string,Dictionary<string,string>> Overrides {get;set;} = new();
+    public bool BuiltInBrowser {get;set;} = true;
+    public bool ComputerUse {get;set;}
+    public BrowserOptions Browser {get;set;} = new();
     public Dictionary<string,string> Access {get;set;} = new();
+    public string DefaultAccess {get;set;} = "full";
+    // Preserve legacy disabled tools. Only consent cards can add grants in auto mode.
+    public Dictionary<string,string> Rules {get;set;} = new();
+    public Dictionary<string,Dictionary<string,string>> Overrides {get;set;} = new();
     public Dictionary<string,string> SiteRules {get;set;} = new();
     public Dictionary<string,string> Keys {get;set;} = new();
     // Null denotes a profile from before key management. An empty list is intentional.
@@ -39,36 +42,54 @@ internal sealed class Settings {
         Keys[id]=Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key),
             Encoding.UTF8.GetBytes("Prism.Windows."+id),DataProtectionScope.CurrentUser));
     }
-    public object View()=>new {Port,Lan,Rules,Overrides,SiteRules,Access,Projects,Labels,Remotes,ServiceKeys,keys=Keys.Keys.ToArray(),search=SearchService.Options};
+    public object View()=>new {Port,Lan,BuiltInBrowser,ComputerUse,Browser,Access,DefaultAccess,SiteRules,Projects,Labels,Remotes,ServiceKeys,keys=Keys.Keys.ToArray(),search=SearchService.Options};
+    public string AccessFor(string id)=>Access.GetValueOrDefault(id,DefaultAccess);
     public void SetAccess(string id,string mode){
-        id=Store.CheckId(id);
         if(mode is not ("full" or "auto" or "ask"))throw new ArgumentException(T("无效的权限模式。","Invalid permission mode."));
-        if(mode=="full")Access.Remove(id);else Access[id]=mode;
+        if(id=="")DefaultAccess=mode;else Access[Store.CheckId(id)]=mode;
     }
-    public string Policy(string id,string name,string? host=null){
-        var access=Access.GetValueOrDefault(id,"full");
-        if(name=="web_search")return access=="ask"?"ask":"allow";
-        if(!Rules.TryGetValue(name,out var mode)||mode=="deny")return "deny";
-        var choice=Overrides.GetValueOrDefault(id)?.GetValueOrDefault(name);
-        var site=name=="web_fetch"&&host!=null?SiteRules.GetValueOrDefault(host):null;
-        if(choice=="deny"||site=="deny")return "deny";
-        if(access=="ask")return "ask";
-        if(choice!=null)return choice;
-        if(site!=null)return site;
-        return access=="auto"&&name=="web_fetch"?"ask":mode;
+    // Computer-use tools are off until the user enables them on the Computer use page.
+    internal static bool IsComputerTool(string name)=>name.StartsWith("computer_",StringComparison.Ordinal);
+    internal static bool IsComputerRead(string name,string? windowAction=null)=>name is "computer_tree" or "computer_wait"||name=="computer_window"&&windowAction=="list";
+    public string Policy(string id,string name,string? host=null,bool readOnly=false){
+        bool computer=IsComputerTool(name);
+        if(!Tools.Known(name))return "deny";
+        if(computer&&!ComputerUse)return "deny";
+        var chat=Overrides.GetValueOrDefault(id);
+        var site=(name is "web_fetch" or "http_request" or "computer_browser" or "geocode")&&host!=null?SiteRules.GetValueOrDefault(host):null;
+        if(Rules.GetValueOrDefault(name)=="deny"||chat?.GetValueOrDefault(name)=="deny"||site=="deny")return "deny";
+        return AccessFor(id) switch {
+            "full"=>"allow",
+            "auto" when computer=>readOnly||IsComputerRead(name)?"allow":chat?.GetValueOrDefault(GrantKey(name,host))=="allow"?"allow":"ask",
+            "auto" when name=="web_fetch"=>site=="allow"||chat?.GetValueOrDefault("site:"+host)=="allow"?"allow":"ask",
+            "auto" when WorkspaceFiles.IsTool(name)||Tools.Sensitive(name)=>chat?.GetValueOrDefault(GrantKey(name,host))=="allow"?"allow":"ask",
+            "auto"=>"allow",
+            _=>"ask"
+        };
     }
-    public void SetRule(string id,string tool,string mode) {
-        if(tool=="web_search"||!Rules.ContainsKey(tool)||mode is not ("ask" or "allow" or "deny" or "inherit"))throw new ArgumentException(T("无效的授权规则。","Invalid permission rule."));
-        if(id==""){
-            if(mode=="inherit")throw new ArgumentException(T("请选择默认权限。","Select a default permission."));
-            Rules[tool]=mode;
-            return;
+    static string GrantKey(string name,string? host)=>name switch{
+        "web_fetch" when host!=null=>"site:"+host,
+        "http_request" or "computer_browser" or "mcp_call" or "mcp_list" or "mysql_query" or "postgres_query" or "image_edit" or "image_generate" or "audio_transcribe" or "video_analyze" when host!=null=>name+":"+host,
+        _=>name
+    };
+    public void Grant(string id,string name,string? host){
+        if(AccessFor(id)!="auto"||Policy(id,name,host)!="ask")throw new InvalidOperationException(T("请求已过期。","This request has expired."));
+        var key=GrantKey(name,host);
+        if(!Overrides.TryGetValue(id,out var chat))Overrides[id]=chat=new();
+        chat[key]="allow";
+    }
+    internal void MigrateAccess(bool legacyWeb){
+        // The workspace preview wrote 'ask' for both tools even without a user choice.
+        if(Rules.Any(r=>r.Value=="ask"&&!WorkspaceFiles.IsTool(r.Key)&&r.Key!="web_search"&&!(legacyWeb&&r.Key=="web_fetch")))
+            DefaultAccess="ask";
+        Rules=Rules.Where(r=>r.Value=="deny"&&r.Key!="web_search").ToDictionary();
+        foreach(var (id,chat) in Overrides.ToArray()){
+            if(chat.ContainsValue("ask"))Access[id]="ask";
+            var keep=chat.Where(r=>r.Value=="deny"&&r.Key!="web_search"||r.Value=="allow"&&WorkspaceFiles.IsTool(r.Key)).ToDictionary();
+            if(keep.Count==0)Overrides.Remove(id);else Overrides[id]=keep;
         }
-        Store.CheckId(id);
-        if(!Overrides.TryGetValue(id,out var map))Overrides[id]=map=new();
-        if(mode=="inherit")map.Remove(tool);else map[tool]=mode;
-        if(map.Count==0)Overrides.Remove(id);
     }
+
 }
 
 internal sealed partial class Store {
@@ -93,18 +114,34 @@ internal sealed partial class Store {
                 finally{CryptographicOperations.ZeroMemory(clear);}
                 Config.ProtectedLabels=null;
             }
-            // The previous release initialized web_fetch to ask for every new profile.
-            if(!doc.RootElement.TryGetProperty("access",out _)&&Config.Rules.GetValueOrDefault("web_fetch")=="ask")
-                Config.Rules["web_fetch"]="allow";
+            if(!doc.RootElement.TryGetProperty("defaultAccess",out _))
+                Config.MigrateAccess(!doc.RootElement.TryGetProperty("access",out _));
         }
         RecoverDeletions();
-        // Search is automatic even for profiles created before 0.3.1.
-        Config.Rules.Remove("web_search");
-        foreach(var policy in Config.Overrides.Values)policy.Remove("web_search");
     }
+    // Freeze the old default for saved chats that never chose an explicit mode.
+    // This avoids rewriting settings on every chat save, including imported conversations.
+    public void SetDefaultAccess(string mode){
+        Change(s=>{
+            foreach(var file in Directory.EnumerateFiles(folder,"*.json"))
+                if(Guid.TryParseExact(Path.GetFileNameWithoutExtension(file),"D",out var id))
+                    s.Access.TryAdd(id.ToString("D"),s.DefaultAccess);
+            s.SetAccess("",mode);
+        });
+    }
+    public long ComputerRevision {get;private set;}
+    public event Action? Changed;
     public void Change(Action<Settings> update) {
         var next=JsonSerializer.Deserialize<Settings>(JsonSerializer.SerializeToUtf8Bytes(Config,Json),Json)!;
         update(next);
+        bool desktopChanged=Config.ComputerUse!=next.ComputerUse;
+        if(desktopChanged&&!next.ComputerUse){
+            foreach(var (chat,grants) in next.Overrides.ToArray()){
+                foreach(var key in grants.Where(g=>Settings.IsComputerTool(g.Key)&&g.Value=="allow").Select(g=>g.Key).ToArray())
+                    grants.Remove(key);
+                if(grants.Count==0)next.Overrides.Remove(chat);
+            }
+        }
         var labels=next.Labels;
         if(labels.Count>0){
             next.ProtectedLabels=Protect(JsonSerializer.SerializeToUtf8Bytes(labels,Json));
@@ -112,6 +149,8 @@ internal sealed partial class Store {
         }
         Write(settingsPath,JsonSerializer.SerializeToUtf8Bytes(next,Json));
         next.Labels=labels;next.ProtectedLabels=null;Config=next;
+        if(desktopChanged)ComputerRevision++;
+        Changed?.Invoke();
     }
     public static string CheckId(string id)=>Guid.TryParseExact(id,"D",out var value)?value.ToString("D"):throw new InvalidDataException(T("无效的会话 ID。","Invalid chat ID."));
     string ChatFile(string id)=>Path.Combine(folder,CheckId(id)+".json");
@@ -128,14 +167,22 @@ internal sealed partial class Store {
         }
         finally{File.Delete(temp);}
     }
+    string? BoundProject(string file){
+        if(chatProjects.TryGetValue(file,out var project))return project;
+        if(!File.Exists(file))return null;
+        var previous=ReadChat(file);
+        return previous.Get("messages").Rows().Any()?chatProjects[file]=previous.S("projectId"):null;
+    }
+    public string[] WorkspaceFolders(string chatId){
+        var project=BoundProject(ChatFile(chatId));
+        return project is {Length:>0}&&Config.Projects.GetValueOrDefault(project) is {Archived:false,Details:{} details}
+            ?details.Folders:[];
+    }
     public void Save(JsonElement chat){
         var file=ChatFile(chat.S("id"));
         if(chat.GetProperty("messages").ValueKind!=JsonValueKind.Array)throw new InvalidDataException();
-        // Bind once on the first turn, without reading large attachment histories on every streamed save.
-        if(!chatProjects.TryGetValue(file,out var project)&&File.Exists(file)){
-            var previous=Read(chat.S("id"));
-            if(previous.Get("messages").Rows().Any())project=chatProjects[file]=previous.S("projectId");
-        }
+        // Bind once on the first turn and reuse the binding for tools and streamed saves.
+        var project=BoundProject(file);
         if(project!=null&&project!=chat.S("projectId"))throw new InvalidOperationException(T("开始对话后无法更改工作区。","The workspace cannot be changed once a chat starts."));
         Write(file,JsonSerializer.SerializeToUtf8Bytes(new{protectedChat=Protect(JsonSerializer.SerializeToUtf8Bytes(chat,Json))},Json));
         if(chat.Get("messages").Rows().Any())chatProjects[file]=chat.S("projectId");
@@ -169,6 +216,15 @@ internal sealed partial class Store {
             var found=items.TryGetValue(id,out var row);
             if(kind=="project"&&!found&&action!="create")throw new InvalidOperationException(T("工作区不存在。","Workspace not found."));
             row??=new();
+            if(kind=="project"&&action=="rename"&&details!=null&&row.Details!=null&&
+                !row.Details.Folders.SequenceEqual(details.Folders,StringComparer.Ordinal)){
+                foreach(var (chatId,grants) in s.Overrides.ToArray()){
+                    if(!grants.Any(r=>Tools.UsesFolder(r.Key)&&r.Value=="allow")||BoundProject(ChatFile(chatId))!=id)continue;
+                    foreach(var key in grants.Keys.Where(Tools.UsesFolder).ToArray())
+                        if(grants.GetValueOrDefault(key)=="allow")grants.Remove(key);
+                    if(grants.Count==0)s.Overrides.Remove(chatId);
+                }
+            }
             items[id]=action switch{
                 "create" when kind=="project"&&!found=>new(name,Details:details,Created:now,Updated:now),
                 "rename" when kind=="project"=>row with{Name=name,Details=details??row.Details,Updated=now},
@@ -207,6 +263,7 @@ internal sealed partial class Store {
             }
         });
     }
+    public bool HasChat(string id)=>File.Exists(ChatFile(id));
     public JsonElement Read(string id)=>ReadChat(ChatFile(id));
     public JsonElement Branch(string sourceId,int index){
         sourceId=CheckId(sourceId);
@@ -225,17 +282,17 @@ internal sealed partial class Store {
             projectId=source.S("projectId") is {Length:>0} project?project:null,
             model=source.S("model"),effort=source.S("effort"),
             contextLimit=source.N("contextLimit")>0?(long?)source.N("contextLimit"):null,
-            summary=summary.N("count")>0&&summary.N("count")<=index?(JsonElement?)summary:null,
+            summary=summary.N("count")>0&&summary.N("count")<=index&&summary.N("messageIndex")<=index?(JsonElement?)summary:null,
             messages=history.EnumerateArray().Take(index+1)
         },Json);
         Save(chat);
         try{
             // Keep restrictions, but a permission granted only to the original chat expires here.
             var restrictions=Config.Overrides.GetValueOrDefault(sourceId)?.Where(p=>p.Value!="allow").ToArray();
-            var mode=Config.Access.GetValueOrDefault(sourceId,"full");
-            if(mode!="full"||restrictions?.Length>0)Change(s=>{
-                s.SetAccess(id,mode);
-                foreach(var pair in restrictions??[])s.SetRule(id,pair.Key,pair.Value);
+            var mode=Config.Access.GetValueOrDefault(sourceId);
+            if(mode!=null||restrictions?.Length>0)Change(s=>{
+                if(mode!=null)s.SetAccess(id,mode);
+                if(restrictions?.Length>0)s.Overrides[id]=restrictions.ToDictionary();
             });
         }catch{
             File.Delete(ChatFile(id));chatProjects.Remove(ChatFile(id));

@@ -1,39 +1,51 @@
 import {tr,languageNames} from "./i18n"
 import {useState,useRef,useEffect,useLayoutEffect,type ReactNode} from "react"
-import {ArrowLeft,SlidersHorizontal,Globe,ShieldCheck,Box,Boxes,RefreshCw,Server,Brain,Keyboard,Monitor,Activity,PanelLeft,Image,ArrowUpRight,
-  Archive,FileInput,Languages,PaintBucket,AudioLines,FileText,MemoryStick,SquareTerminal,MonitorCog,GitBranch,GitFork,FolderSearch,
-  CodeXml,FlaskConical,AppWindow,MousePointer2,ListChecks,type LucideIcon} from "lucide-react"
+import {ArrowLeft,Monitor,Activity,PanelLeft,Image,ArrowUpRight,Languages,Minimize2,ChartColumnIncreasing,Send,type LucideIcon} from "lucide-react"
+import {featureIcons} from "./Icons"
 import {SearchField} from "./SearchField"
 import {effortFor,effortOptions,modelName,rpc,type Model} from "./bridge"
 import {tokenUnit} from "./units"
 import {useDialogVisible} from "./Dialog"
 import {version as appVersion} from "../package.json"
+import {Jobs} from "./ToolSettings"
 import {Choice} from "./Choice"
 import "./preferences.css"
 
 function navigation(){return {
-  settings:[tr("常规"),SlidersHorizontal,tr("对话 速度 思考 统计 自动压缩 上下文 预留 语言 简体中文 英文 English Language")],
-  shortcuts:[tr("快捷键"),Keyboard,tr("发送 消息 快捷键 键盘 Enter Ctrl 换行 快捷方式")],
-  appearance:[tr("外观"),PaintBucket,tr("主题 深色 浅色 侧栏 插画 配色 对话列表")],
-  tools:[tr("工具与授权"),ShieldCheck,tr("权限 读取网页 网站 信任 授权 计算 时间 默认")],
-  network:[tr("联网搜索"),Globe,tr("Exa Firecrawl Parallel Tavily TinyFish Bing DuckDuckGo 密钥 自动 搜索服务")],
-  models:[tr("模型"),Box,tr("选择 加载 卸载 已安装 显存 量化版本 对话上下文 本地 专家模式 预测草稿 资源 图片识别 自定义 添加模型 OpenAI Anthropic Responses")],
-  catalog:[tr("模型库"),Boxes,tr("下载 模型 目录 位置 安装 来源 量化版本")],
-  update:[tr("引擎与更新"),RefreshCw,tr("检查更新 控制组件 Strata Engine 版本")],
-  service:[tr("本地 API"),Server,tr("服务 端口 访问 连接 地址 密钥 局域网 模型 ID OpenAI Anthropic Responses Chat Completions Messages")],
-  archive:[tr("已归档"),Archive,tr("对话 会话 项目 工作区 恢复 归档 永久删除")]
+  settings:[tr("常规"),tr("对话 速度 思考 统计 自动压缩 上下文 预留 语言 简体中文 英文 English Language")],
+  shortcuts:[tr("快捷键"),tr("发送 消息 快捷键 键盘 Enter Ctrl 换行 快捷方式")],
+  appearance:[tr("外观"),tr("主题 深色 浅色 侧栏 插画 配色 对话列表")],
+  tools:[tr("工具与授权"),[tr("权限 每次询问 自动审批 完全访问 网站 信任 默认 工作区 目录 文件"),tr("工具连接"),tr("图片模型"),tr("语音识别"),"MCP MySQL PostgreSQL"].join(" ")],
+  voice:[tr("语音"),tr("语速 朗读 声音")],
+  experiments:[tr("实验功能"),tr("实时字数")],
+  desktop:[tr("电脑操控"),tr("控件 鼠标 键盘 窗口 切换 最小化 最大化")],
+  browser:[tr("内置浏览器"),[tr("打开链接 网页 HTTPS"),tr("记录浏览历史"),tr("清理浏览数据"),tr("历史下载记录"),tr("保存位置")].join(" ")],
+  ssh:[tr("SSH 服务器"),"OpenSSH "+tr("主机 远程连接")],
+  tasks:[tr("任务运行"),[tr("定时与后台任务"),"Cron Webhook",tr("目标驱动执行"),tr("执行轮次"),tr("不限"),
+    tr("主输入框"),tr("运行中发送方式"),tr("排队"),tr("立即插话")].join(" ")],
+  git:["Git",[tr("仓库 提交 差异"),tr("分支前缀"),tr("始终强制推送"),tr("提交说明指令")].join(" ")],
+  trees:["Worktrees",[tr("工作树"),tr("创建前获取上游更新"),tr("自动删除旧 Worktree"),tr("自动删除数量限制")].join(" ")],
+  security:[tr("代码安全"),[tr("扫描 密钥"),tr("静态检查"),tr("轻量扫描"),tr("深度扫描")].join(" ")],
+  instructions:[tr("自定义指令"),tr("偏好 语言 风格")],
+  memory:[tr("记忆"),tr("记忆 个人信息")],
+  importData:[tr("数据导入"),"JSON ChatGPT Markdown TXT"],
+  network:[tr("联网搜索"),tr("Exa Firecrawl Parallel Tavily TinyFish Bing DuckDuckGo 密钥 自动 搜索服务")],
+  models:[tr("模型"),tr("选择 加载 卸载 已安装 显存 量化版本 对话上下文 本地 专家模式 预测草稿 资源 图片识别 自定义 添加模型 OpenAI Anthropic Responses")],
+  catalog:[tr("模型库"),tr("下载 模型 目录 位置 安装 来源 量化版本")],
+  update:[tr("引擎与更新"),tr("检查更新 控制组件 Strata Engine 版本")],
+  service:[tr("本地 API"),tr("服务 端口 访问 连接 地址 密钥 局域网 模型 ID OpenAI Anthropic Responses Chat Completions Messages")],
+  archive:[tr("已归档"),tr("对话 会话 项目 工作区 恢复 归档 永久删除")]
 } as const}
 export type Page=keyof ReturnType<typeof navigation>
 export type Panel=Page|"sources"|"search"|"monitor"
-type MenuItem=Page|[string,LucideIcon]
-const navigationGroups=():[string,MenuItem[]][]=>[
-  [tr("偏好设置"),["settings","shortcuts","appearance",[tr("语音"),AudioLines],[tr("数据导入"),FileInput]]],
-  [tr("管理"),["tools","network",[tr("任务运行"),ListChecks],[tr("自定义指令"),FileText],[tr("记忆"),MemoryStick],[tr("电脑操控"),MousePointer2],[tr("内置浏览器"),AppWindow]]],
+const navigationGroups=():[string,Page[]][]=>[
+  [tr("偏好设置"),["settings","shortcuts","appearance","voice","importData"]],
+  [tr("管理"),["tools","network","tasks","instructions","memory","desktop","browser"]],
   [tr("模型管理"),["models","catalog","update"]],
   [tr("服务与连接"),["service"]],
-  [tr("设备与连接"),[[tr("SSH 服务器"),SquareTerminal],[tr("远程设备"),MonitorCog]]],
-  [tr("编码"),[["Git",GitBranch],["Worktrees",GitFork],[tr("工作区索引"),FolderSearch],[tr("代码安全"),CodeXml]]],
-  [tr("其他"),["archive",[tr("实验功能"),FlaskConical]]]
+  [tr("设备与连接"),["ssh"]],
+  [tr("编码"),["git","trees","security"]],
+  [tr("其他"),["archive","experiments"]]
 ]
 export function PageFrame({page,open,back,children,waiting,progress}:{
   page:Page,open:(p:Page)=>void,back:()=>void,children:ReactNode,waiting?:boolean,progress:ReactNode
@@ -44,9 +56,9 @@ export function PageFrame({page,open,back,children,waiting,progress}:{
   const list=useRef<HTMLDivElement>(null)
   const pages=navigation()
   const term=query.trim().toLowerCase()
-  const match=(key:MenuItem)=>(typeof key==="string"?pages[key][0]+" "+pages[key][2]:key[0]).toLowerCase().includes(term)
+  const match=(key:Page)=>(pages[key][0]+" "+pages[key][1]).toLowerCase().includes(term)
   const visibleGroups=navigationGroups().map(([label,items])=>({label,items:items.filter(match)})).filter(group=>group.items.length)
-  const first=visibleGroups.flatMap(group=>group.items).find((item):item is Page=>typeof item==="string")
+  const first=visibleGroups[0]?.items[0]
   useEffect(()=>{
     function onKey(e:KeyboardEvent){
       if(e.ctrlKey&&e.key==="f"){e.preventDefault();search.current?.focus();search.current?.select()}
@@ -68,11 +80,7 @@ export function PageFrame({page,open,back,children,waiting,progress}:{
         {visibleGroups.map(({label,items})=><section key={label}>
           <h3>{label}</h3>
           {items.map(key=>{
-            if(typeof key!=="string"){
-              const [name,Icon]=key
-              return <button key={name} disabled title={tr("暂未开放")}><Icon/>{name}</button>
-            }
-            const [name,Icon]=pages[key]
+            const [name]=pages[key],Icon=featureIcons[key]
             return <button key={key} aria-current={key===page?"page":undefined} onClick={()=>select(key)}><Icon/>{name}</button>
           })}
         </section>)}
@@ -90,11 +98,11 @@ export function PageFrame({page,open,back,children,waiting,progress}:{
   </div>
 }
 export function Group({title,action,children}:{title:string,action?:ReactNode,children:ReactNode}){
-  return <section className="pref-group"><div className="group-head"><h2>{title}</h2>{action}</div><div className="pref-card">{children}</div></section>
+  return <section className="pref-group">{(title||action)&&<div className="group-head"><h2>{title}</h2>{action}</div>}<div className="pref-card">{children}</div></section>
 }
-export function Field({icon:Icon,label,info,children}:{icon:LucideIcon,label:string,info?:ReactNode,children?:ReactNode}){
+export function Field({icon:Icon,label,info,children}:{icon?:LucideIcon,label:ReactNode,info?:ReactNode,children?:ReactNode}){
   return <div className="pref-field">
-    <span className="pref-icon"><Icon/></span>
+    {Icon&&<span className="pref-icon"><Icon/></span>}
     <div className="grow"><div className="field-name">{label}</div>{info&&<small>{info}</small>}</div>
     {children}
   </div>
@@ -102,14 +110,29 @@ export function Field({icon:Icon,label,info,children}:{icon:LucideIcon,label:str
 export function Switch({label,on,set,disabled}:{label:string,on:boolean,set:(on:boolean)=>void,disabled?:boolean}){
   return <button type="button" className="pref-switch" aria-label={label} role="switch" aria-checked={on} disabled={disabled} onClick={()=>set(!on)}><span/></button>
 }
-const defaults={language:"zh-CN",theme:"system",lastModel:"",effort:"default",effortByModel:{} as Record<string,string>,
-  send:"enter",statistics:true,art:true,sidebar:true,autoCompact:true,threshold:80,headroom:12.5}
+const defaults={language:"zh-CN",theme:"system",lastModel:"",effort:"default",effortByModel:{} as Record<string,string>,goalRounds:20,
+  branchPrefix:"prism/",forceWithLease:false,commitGuidance:"",fetchFirst:false,cleanupTrees:true,treeLimit:15,
+  staticCheck:false,lightScan:false,deepScan:false,
+  voice:"",voiceRate:0,autoSpeak:false,liveCount:false,send:"enter",duringRun:"queue",statistics:true,art:true,sidebar:true,autoCompact:true,threshold:90}
 export type Preferences=typeof defaults
 const key="prism.preferences.v1"
 export function readPreferences():Preferences {
   let prefs={...defaults}
-  try{prefs={...defaults,...JSON.parse(localStorage.getItem(key)||"{}")}}catch{}
+  try{
+    const {headroom,...saved}=JSON.parse(localStorage.getItem(key)||"{}")
+    // v0.3.28 stored both defaults on first launch. Migrate that pair once.
+    if(saved.threshold===80&&headroom===12.5)delete saved.threshold
+    prefs={...defaults,...saved}
+  }catch{}
+  if(!Number.isInteger(prefs.threshold)||prefs.threshold<10||prefs.threshold>99)prefs.threshold=defaults.threshold
+  if(typeof prefs.autoCompact!=="boolean")prefs.autoCompact=defaults.autoCompact
   prefs.language=prefs.language==="en"?"en":"zh-CN"
+  if(![5,10,15,20,30,50].includes(prefs.treeLimit))prefs.treeLimit=15
+  for(const key of ["forceWithLease","fetchFirst","cleanupTrees","staticCheck","lightScan","deepScan"] as const)
+    if(typeof prefs[key]!=="boolean")prefs[key]=defaults[key]
+  for(const key of ["branchPrefix","commitGuidance"] as const)if(typeof prefs[key]!=="string")prefs[key]=defaults[key]
+  prefs.duringRun=prefs.duringRun==="interrupt"?"interrupt":"queue"
+  if(!Number.isSafeInteger(prefs.goalRounds)||prefs.goalRounds<0)prefs.goalRounds=defaults.goalRounds
   document.documentElement.lang=prefs.language
   return prefs
 }
@@ -151,14 +174,52 @@ function colorRef(css:string,tint?:string){
     return value|(channel<<(8*i))
   },0)
 }
-function thresholdTokens(p:Preferences,n:number,m?:Model){
-  const output=m?.remote?Math.min(m.remote.maxOutput||32768,n-Math.min(4096,Math.floor(n/4)),Math.max(32768,Math.floor(n/2))):Math.max(4096,Math.min(32768,Math.floor(n*.3)))
-  const room=n-Math.min(output,Math.floor(n/2))
-  return Math.max(1,Math.floor(Math.min(n*(p.threshold/100),room-Math.max(512,Math.min(65536,Math.floor(room*(p.headroom/100)))))))
+export function thresholdTokens(p:Preferences,n:number){
+  return Math.ceil(n*p.threshold/100)
 }
 type PreferenceProps={prefs:Preferences,set:(patch:Partial<Preferences>)=>void}
+export function TaskSettings({prefs,set}:PreferenceProps){
+  return <>
+    <Group title={tr("主输入框")}>
+      <Field icon={Send} label={tr("运行中发送方式")} info={tr("排队消息在整轮回复结束后发送。立即插话会先显示消息，等当前思考、工具调用或输出完成后，在本轮优先发送。")}>
+        <div className="task-setting">
+          <Choice title={tr("运行中发送方式")} value={prefs.duringRun} set={duringRun=>set({duringRun})}
+            options={{queue:tr("排队"),interrupt:tr("立即插话")}}/>
+        </div>
+      </Field>
+    </Group>
+    <GoalSettings prefs={prefs} set={set}/>
+    <Jobs/>
+  </>
+}
+function GoalSettings({prefs,set}:PreferenceProps){
+  const [custom,write]=useState<string>()
+  const limit=prefs.goalRounds
+  const options:Record<string,string>={5:"5",10:"10",20:"20",50:"50",100:"100",custom:tr("自定义"),unlimited:tr("不限")}
+  if(limit)options[limit]=String(limit)
+  const valid=Number.isSafeInteger(Number(custom))&&Number(custom)>0
+  function commit(){
+    if(valid)set({goalRounds:Number(custom)})
+    write(undefined)
+  }
+  return <Group title={tr("任务流")}>
+    <Field icon={ChartColumnIncreasing} label={tr("目标驱动执行")} info={tr("模型每完成一次完整回复计一轮，工具调用和进度核对不计轮次。达到上限时暂停。仅对新目标生效。")}>
+      <div className="task-setting">
+        {custom===undefined?<Choice title={tr("目标驱动执行")} value={limit?String(limit):"unlimited"} options={options}
+          set={value=>value==="custom"?write(String(limit||defaults.goalRounds)):set({goalRounds:value==="unlimited"?0:Number(value)})}/>:
+          <input autoFocus type="number" min={1} step={1} required value={custom} aria-label={tr("自定义轮次")} aria-invalid={!valid}
+            title={tr("请输入正整数")} onFocus={e=>e.target.select()} onChange={e=>write(e.target.value)} onBlur={commit}
+            onKeyDown={e=>{
+              if(e.nativeEvent.isComposing)return
+              if(e.key==="Enter"){e.preventDefault();if(valid)commit();else e.currentTarget.reportValidity()}
+              if(e.key==="Escape"){e.preventDefault();e.stopPropagation();write(undefined)}
+            }}/>}
+      </div>
+    </Field>
+  </Group>
+}
 function SendShortcut({prefs,set}:PreferenceProps){
-  return <Field icon={Keyboard} label={tr("发送消息")} info={tr("按 Shift + Enter 换行。")}>
+  return <Field icon={featureIcons.shortcuts} label={tr("发送消息")} info={tr("按 Shift + Enter 换行。")}>
     <Choice title={tr("发送消息")} value={prefs.send} set={send=>set({send})} options={{enter:"Enter",ctrl:"Ctrl + Enter"}}/>
   </Field>
 }
@@ -198,7 +259,7 @@ export function General({prefs,set,model,limit}:{model?:Model,limit?:number}&Pre
     </Group>
     <Group title={tr("对话")}>
       <SendShortcut prefs={prefs} set={set}/>
-      <Field icon={Brain} label={tr("默认思考强度")} info={model?.efforts?.length?tr("仅用于未单独设置过思考强度的模型。当前显示 {0} 支持的档位。",modelName(model)):tr("当前模型未提供可调整的思考档位。")}>
+      <Field icon={featureIcons.reasoning} label={tr("默认思考强度")} info={model?.efforts?.length?tr("仅用于未单独设置过思考强度的模型。当前显示 {0} 支持的档位。",modelName(model)):tr("当前模型未提供可调整的思考档位。")}>
         <Choice title={tr("默认思考强度")} value={effortFor(model,prefs.effort)} disabled={!model?.efforts?.length} set={effort=>set({effort})} options={effortOptions(model)}/>
       </Field>
       <Field icon={Activity} label={tr("显示生成统计")} info={tr("在回复下方显示模型、推理强度、生成速度、词元总数和完成时间。")}>
@@ -206,15 +267,14 @@ export function General({prefs,set,model,limit}:{model?:Model,limit?:number}&Pre
       </Field>
     </Group>
     <Appearance prefs={prefs} set={set}/>
-    <Group title={tr("上下文")} action={<button className="plain" onClick={()=>set({autoCompact:true,threshold:80,headroom:12.5})}>{tr("恢复默认")}</button>}>
-      <Field icon={Brain} label={tr("自动压缩早期对话")} info={tr("接近上限时用当前模型生成摘要，保留最近一轮原文。可在用量面板恢复原文。")}>
+    <Group title={tr("上下文")} action={<button className="plain" onClick={()=>set({autoCompact:defaults.autoCompact,threshold:defaults.threshold})}>{tr("恢复默认")}</button>}>
+      <Field icon={Minimize2} label={tr("自动压缩早期对话")} info={tr("接近上限时用当前模型生成摘要，保留最近一轮原文。可在用量面板恢复原文。")}>
         <Switch label={tr("自动压缩早期对话")} on={prefs.autoCompact} set={autoCompact=>set({autoCompact})}/>
       </Field>
       {prefs.autoCompact&&<>
-        <label className="compaction-row">{tr("触发比例")}<input aria-label={tr("触发比例")} type="range" min="10" max="99" value={prefs.threshold} style={{background:"linear-gradient(90deg,var(--blue) "+(prefs.threshold-10)/89*100+"%,var(--line) 0)"}} onChange={e=>set({threshold:e.target.valueAsNumber})}/><span>{prefs.threshold}%</span></label>
-        <label className="compaction-row">{tr("额外预留")}<input aria-label={tr("额外预留")} type="range" min="0" max="50" step=".5" value={prefs.headroom} style={{background:"linear-gradient(90deg,var(--blue) "+prefs.headroom*2+"%,var(--line) 0)"}} onChange={e=>set({headroom:e.target.valueAsNumber})}/><span>{prefs.headroom}%</span></label>
-        <div className="compaction-info">{limit?<strong>{tr("当前对话约在 {0} / {1} {2}时触发。",thresholdTokens(prefs,limit,model).toLocaleString(),limit.toLocaleString(),tokenUnit())}</strong>:tr("指定上下文长度后生效。")}
-          <div>{tr("先留出回复空间，再从余量中额外预留，可能提前触发。")}{model?.remote?tr("自定义接口按估算用量判断，生成摘要可能计费。"):""}</div></div>
+        <label className="compaction-row">{tr("自动压缩触发比例")}<input aria-label={tr("自动压缩触发比例")} type="range" min="10" max="99" value={prefs.threshold} style={{background:"linear-gradient(90deg,var(--blue) "+(prefs.threshold-10)/89*100+"%,var(--line) 0)"}} onChange={e=>set({threshold:e.target.valueAsNumber})}/><span>{prefs.threshold}%</span></label>
+        <div className="compaction-info">{limit?<strong>{tr("输入达到 {0} / {1} {2}时触发。",thresholdTokens(prefs,limit).toLocaleString(),limit.toLocaleString(),tokenUnit())}</strong>:tr("指定上下文长度后生效。")}
+          <div>{tr("每次请求前检查输入用量，包括工具返回后的请求。")}{model?.remote?tr("自定义接口按估算用量判断，生成摘要可能计费。"):""}</div></div>
       </>}
     </Group>
     <div className="pref-version">Prism {appVersion}</div>

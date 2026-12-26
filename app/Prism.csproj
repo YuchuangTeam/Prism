@@ -8,7 +8,7 @@
     <SelfContained>false</SelfContained>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.3.18</Version>
+    <Version>0.3.32</Version>
     <AssemblyName>Prism</AssemblyName>
     <Product>Prism</Product>
     <ApplicationIcon>app.ico</ApplicationIcon>
@@ -20,6 +20,8 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4022.49"/>
     <Content Include="www/**/*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(BaseIntermediateOutputPath)media/Prism.Media.dll" CopyToOutputDirectory="PreserveNewest" Link="Prism.Media.dll" />
+    <EmbeddedResource Include="ToolRuntime.py" LogicalName="Prism.ToolRuntime.py" />
+    <EmbeddedResource Include="ToolData.py" LogicalName="Prism.ToolData.py" />
     <InternalsVisibleTo Include="Prism.Tests"/>
   </ItemGroup>
   <Target Name="CompileMedia" BeforeTargets="PrepareForBuild" Inputs="Media.cpp;../tools/media.cmd" Outputs="$(BaseIntermediateOutputPath)media/Prism.Media.dll">

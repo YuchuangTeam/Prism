@@ -10,6 +10,7 @@
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="fixtures/blue.mp4" CopyToOutputDirectory="PreserveNewest"/>
     <Using Remove="System.Drawing;System.Windows.Forms"/>
     <ProjectReference Include="../app/Prism.csproj"/>
   </ItemGroup>

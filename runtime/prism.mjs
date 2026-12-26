@@ -3,12 +3,13 @@ import http from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join, dirname, resolve } from 'node:path';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { networkInterfaces } from 'node:os';
-import {contextOptions,loadModel} from './context.mjs';
-import {installedEngines,changeEngine} from './engines.mjs';
+import {contextOptions,loadContext} from './context.mjs';
+import {draftDownloader,draftLoads} from './draft-load.mjs';
+import {controlVersion,engineVersion,updateRows,installUpdates,installedEngines,changeEngine} from './engines.mjs';
 import {serviceKeys} from './service-keys.mjs';
 import {installModel} from './download-space.mjs';
 
@@ -28,17 +29,30 @@ const options=JSON.parse(await new Promise(done=>io.once('line',done)));
 if(!options.secret || options.secret.length<32)throw Error('Missing local credentials');
 const publicKeys=serviceKeys(options.apiKeys);
 delete options.apiKeys;
-const {findControl,createControl}=await import('./host/server/control-runtime.mjs');
+const {findControl,createControl,updatedControlDirectory,runCli}=await import('./host/server/control-runtime.mjs');
 const {createNativeControl}=await import('./host/server/native-control.mjs');
 const {rememberDataFolder}=await import('./host/server/model-folder.mjs');
 const {nativeModelEntries}=await import('./host/server/native-models.mjs');
 const {nativeGateway}=await import('./host/server/native-gateway.mjs');
 const {apiPath}=await import('./host/server/api-paths.mjs');
-const {loadFields,loadArguments,familyOf,removeModel}=await import('./loading.mjs');
+const {loadFields,loadArguments,familyOf,removeModel,draftInfo,profileSettings}=await import('./loading.mjs');
 const {validateNativeSettings}=await import('./host/server/native-settings.mjs');
 const selected=findControl();
 if(!selected)throw Error('Incomplete Prism runtime');
+const runningControlVersion=controlVersion(selected,updatedControlDirectory());
+let installedControlVersion=runningControlVersion;
+function refreshControlVersion(){
+  // Reuse startup selection so an incomplete or older package never replaces the displayed version.
+  installedControlVersion=controlVersion(findControl()||selected,updatedControlDirectory())||runningControlVersion;
+}
 const control=createControl({control:selected});
+const saveProfile=control.saveProfile;
+control.saveProfile=async(name,path)=>{
+  const config=JSON.parse(readFileSync(path,'utf8'));
+  const before=JSON.stringify(config);
+  if(JSON.stringify(profileSettings(config))!==before)writeFileSync(path,JSON.stringify(config,null,2),{mode:0o600});
+  return saveProfile(name,path);
+};
 const active=new Map(),recent=[];
 const serving={
   open(info){const entry={...info,id:randomUUID(),at:new Date().toISOString(),state:'queued'};active.set(entry.id,entry);return entry},
@@ -82,11 +96,12 @@ function spawnNative(command,args,options){
   return spawn(command,args,options);
 }
 const native=createNativeControl({directory:state,control,spawnProcess:spawnNative,requests:()=>[...active.values()],modelsDirectory:modelFolder});
+const drafts=draftLoads(native,draftDownloader(runCli,selected,root));
 const answer=(res,value,status=200)=>{
   res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
   res.end(JSON.stringify(value));
 };
-let updating=null, changing=false, closing=false;
+let checkedUpdates=[], updating=null, changing=false, closing=false;
 const error=(res,message,status=400)=>answer(res,{error:{message}},status);
 async function read(req){
   const parts=[];let total=0;
@@ -100,7 +115,7 @@ function same(a,b){const first=Buffer.from(a||''),second=Buffer.from(b);return f
 function jobs(){
   const rows=native.state().jobs.map(j=>({id:j.id,kind:j.kind,model:j.model,state:j.state,error:j.error,summary:j.summary,progress:j.progress?.percent}));
   if(updating)rows.push(updating);
-  return rows;
+  return drafts.jobs(rows);
 }
 function snapshot(){
   const s=native.state(),hw=s.hardware;
@@ -110,12 +125,12 @@ function snapshot(){
     installed:{models:(s.installed?.models||[]).map(entry=>({
       model:entry.model,model_name:entry.custom&&entry.display_name?entry.display_name:entry.model_name,custom:entry.custom===true,
       family:familyOf(s,entry),tuning:fields(entry),
-      context:entry.context,contexts:contextOptions(s.catalog,entry),ready:entry.ready,diskGb:entry.diskGb,
+      context:loadContext(s.catalog,entry),contexts:contextOptions(s.catalog,entry),draft:draftInfo(s.catalog,entry),ready:entry.ready,diskGb:entry.diskGb,
       sharedBytes:entry.sharedBytes,removableGb:entry.removableGb
     }))},
     instances:s.instances.map(({id,model,apiModelId,status,context,vision,error})=>({id,model,apiModelId,status,context,vision,error})),
     jobs:jobs(),checking:s.checking,error:s.error||s.installerError||'',folder:s.downloadDirectory||modelFolder(),
-    engine:s.engine?.version||'',control:selected.bundle?.version,service:serviceInfo(),
+    engine:engineVersion(s),control:installedControlVersion,controlRestart:installedControlVersion!==runningControlVersion,service:serviceInfo(),
     catalog:(s.catalog?.families||[]).map(f=>({id:f.family,name:f.title,variants:f.sizes.map(m=>({
       id:m.id,name:m.model,gb:m.download_gb,installed:m.installed===true,
       memory:m.fit_gb??m.memory_gb,fit:m.on_this_pc,credit:m.credit,about:m.about,offered:m.offered!==false,
@@ -159,12 +174,9 @@ async function handle(req,res,internal){
   if(get&&path==='/api/engines')return answer(res,await installedEngines(control));
   if(get&&path==='/api/updates'){
     const report=await control.updateCheck({wantEngine:true});
-    const rows=['control','engine'].map(id=>{
-      const item=report[id]||{};
-      return {id,state:item.status,installed:item.installed?.version||item.installed||'',offered:item.offered?.version||item.offered||'',size:item.download_bytes||0};
-    });
-    for(const item of report.shape_engines||[])rows.push({id:item.title||item.shape,state:item.status,installed:item.installed||'',offered:item.offered||'',size:item.download_bytes||0});
-    return answer(res,rows);
+    refreshControlVersion();
+    checkedUpdates=updateRows(report);
+    return answer(res,checkedUpdates);
   }
   if(!post)return error(res,'未知接口。',404);
   const body=await read(req);
@@ -190,7 +202,7 @@ async function handle(req,res,internal){
   }
   if(path==='/api/cancel'){
     if(body.id===updating?.id)throw Error('请等待组件校验完成。');
-    await native.cancel(body.id);return answer(res,{});
+    await drafts.cancel(body.id);return answer(res,{});
   }
   if(changing||jobs().some(j=>j.state==='running'))throw Error('请等待当前操作完成。');
   if(active.size)throw Error('有推理请求进行中，请稍后再试。');
@@ -206,12 +218,12 @@ async function handle(req,res,internal){
     }
     if(path==='/api/update'){
       if(native.state().instances.length)throw Error('请先卸载模型。');
-      const job=updating={id:randomUUID(),kind:'update',state:'running',summary:'正在校验更新…'};
-      void control.update({engine:true,control:true,wantEngine:true,onEvent:event=>{
-        if(typeof event.message==='string')job.summary=event.message;
-      }}).then(async result=>{
-        if(result.results?.some(i=>i.status==='failed'))throw Error('部分组件更新失败，请重新检查。');
-        await native.refresh(true);
+      const job=updating={id:randomUUID(),kind:'update',state:'running',summary:'正在校验更新…',updates:checkedUpdates};
+      checkedUpdates=[];
+      void installUpdates(control,job,refreshControlVersion).finally(()=>{
+        refreshControlVersion();
+        return native.refresh(true);
+      }).then(()=>{
         Object.assign(job,{state:'done',summary:'组件已检查并更新，重启 Prism 后使用新版控制组件。'});
       }).catch(e=>Object.assign(job,{state:'error',error:e.message}));
       return answer(res,{id:job.id});
@@ -225,7 +237,7 @@ async function handle(req,res,internal){
       if(kind==='load'){
         const entry=native.state().installed?.models?.find(m=>m.model===args.model&&m.ready);
         if(!entry)throw Error('模型不可用。');
-        const job=await loadModel(native,args.model,args.context,loadArguments(native,entry,args.tuning,validateNativeSettings));
+        const job=await drafts.load(entry,args.context,loadArguments(native,entry,args.tuning,validateNativeSettings));
         return answer(res,{id:job.id});
       }
       if(kind==='install'||kind==='installPlan')return answer(res,await installModel(native,args,kind==='installPlan'));
@@ -272,6 +284,7 @@ async function shutdown(){
   setTimeout(()=>process.exit(1),45000).unref();
   for(const s of [local,...listeners.values()]){s.close();s.closeAllConnections()}
   monitor?.close();
+  await drafts.close();
   await native.close();
   process.exit(0);
 }

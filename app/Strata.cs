@@ -42,19 +42,24 @@ internal sealed class Strata(HttpClient http) {
         if(s.Get("installed").Get("models").ValueKind!=JsonValueKind.Array&&s.Get("instances").ValueKind!=JsonValueKind.Array)
             throw new InvalidDataException(T("未检测到 Prism 的模型管理接口。","Prism model management API not found."));
         return new {
-            engine=s.S("engine"),control=s.S("control"),folder=s.S("folder"),catalog=s.Get("catalog"),hardware=s.Get("hardware") is {ValueKind:JsonValueKind.Object} hw?hw:(JsonElement?)null,
+            engine=s.S("engine"),control=s.S("control"),controlRestart=s.Get("controlRestart").ValueKind==JsonValueKind.True,
+            folder=s.S("folder"),catalog=s.Get("catalog"),hardware=s.Get("hardware") is {ValueKind:JsonValueKind.Object} hw?hw:(JsonElement?)null,
             service=s.Get("service"),error=s.S("error"),checking=s.Get("checking"),
             models=s.Get("installed").Get("models").Rows().Select(m=>new{
                 id=m.S("model"),name=m.S("model_name"),ready=m.Get("ready").ValueKind==JsonValueKind.True,
                 sharedBytes=m.N("sharedBytes"),removableGb=m.Get("removableGb") is {ValueKind:JsonValueKind.Number} gb?gb.GetDouble():(double?)null,
                 alias=m.Get("custom").ValueKind==JsonValueKind.True,efforts=Reasoning.Local(m),tuning=m.Get("tuning") is {ValueKind:JsonValueKind.Object} fields?fields:(JsonElement?)null,
+                draft=m.Get("draft") is {ValueKind:JsonValueKind.Object} draft?new{name=draft.S("name"),bytes=draft.N("bytes"),enabled=draft.Get("enabled").ValueKind==JsonValueKind.True,ready=draft.Get("ready").ValueKind==JsonValueKind.True}:null,
                 context=m.N("context"),contexts=m.Get("contexts").Rows().ToArray(),gb=m.Get("diskGb").ValueKind==JsonValueKind.Number?m.Get("diskGb").GetDouble():0
             }).ToArray(),
             instances=s.Get("instances").Rows().Select(m=>new{
                 id=m.S("id"),model=m.S("model"),api=m.S("apiModelId"),status=m.S("status"),context=m.N("context"),
                 vision=m.Get("vision").ValueKind==JsonValueKind.True, error=m.S("error")
             }).ToArray(),
-            jobs=s.Get("jobs").Rows().Select(j=>new{id=j.S("id"),kind=j.S("kind"),state=j.S("state"),model=j.S("model"),error=j.S("error"),summary=j.S("summary")}).ToArray()
+            jobs=s.Get("jobs").Rows().Select(j=>new{
+                id=j.S("id"),kind=j.S("kind"),state=j.S("state"),model=j.S("model"),error=j.S("error"),summary=j.S("summary"),skippedDraft=j.S("skippedDraft"),
+                updates=j.Get("updates") is {ValueKind:JsonValueKind.Array} updates?updates:(JsonElement?)null
+            }).ToArray()
         };
     }
     public Task<JsonElement> Manage(string method,JsonElement p,CancellationToken ct)=>method switch {

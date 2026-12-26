@@ -7,7 +7,7 @@ import "./dialog.css"
 
 type Question={
   title:string,description:string,confirm:string,cancel?:string,destructive?:boolean,
-  details?:[string,string][],warning?:string,notice?:boolean,review?:boolean,field?:{label:string,value:string,save:(v:string)=>void}
+  details?:[string,string][],warning?:string,notice?:boolean,review?:boolean,field?:{label:string,value:string,append?:boolean,save:(v:string)=>void}
   workspace?:{creating:boolean,name:string,details:WorkspaceDetails,save:(name:string,details:WorkspaceDetails)=>void}
 }
 type Pending=Question&{resolve:(accepted:boolean)=>void}
@@ -25,9 +25,9 @@ export function ask(question:Question):Promise<boolean>{
   if(pending)return Promise.resolve(false)
   return new Promise(resolve=>publish({...question,resolve}))
 }
-export async function askName(title:string,label:string,value:string,confirm=tr("保存")){
+export async function askName(title:string,label:string,value:string,confirm=tr("保存"),append=false){
   let name=""
-  const accepted=await ask({title,description:label,confirm,field:{label,value,save:v=>{name=v}}})
+  const accepted=await ask({title,description:label,confirm,field:{label,value,append,save:v=>{name=v}}})
   return accepted?name:null
 }
 export async function askWorkspace(item?:SidebarItem){
@@ -62,7 +62,7 @@ function Confirmation({request:q}:{request:Pending}){
     const dialog=ref.current!
     dialog.showModal()
     const input=dialog.querySelector("input")
-    if(input){input.focus();input.select()}
+    if(input){input.focus();if(q.field?.append)input.setSelectionRange(input.value.length,input.value.length);else input.select()}
     else dialog.querySelector<HTMLButtonElement>(".dialog-cancel, .dialog-accept")?.focus({preventScroll:true})
     return ()=>dialog.close()
   },[])
@@ -99,7 +99,7 @@ function Confirmation({request:q}:{request:Pending}){
       <div className="dialog-body">
         {q.description&&<p id="dialog-description">{q.description}</p>}
         {workspace&&<WorkspaceFields name={value} rename={setValue} details={workspace} update={setWorkspace} submit={()=>finish(true)}/>}
-        {q.field&&<input className="dialog-name" aria-label={q.field.label} value={value} maxLength={100}
+        {q.field&&<input className="dialog-name" aria-label={q.field.label} value={value} maxLength={q.field.append?240:100}
           onChange={e=>setValue(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing){e.preventDefault();finish(true)}}}/>}
         {q.details&&<dl>{q.details.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
         {q.warning&&<div className="dialog-warning"><TriangleAlert/><span>{q.warning}</span></div>}

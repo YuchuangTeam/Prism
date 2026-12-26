@@ -60,9 +60,10 @@ internal static class ModelProtocol {
         }
     }
 
-    public static async Task<Completion> Read(HttpResponseMessage response,string protocol,Action<string,string> delta,CancellationToken ct){
+    public static async Task<Completion> Read(HttpResponseMessage response,string protocol,Action<string,string> delta,CancellationToken ct,
+        Action<Call>? onCall=null,Action<Completion>? onProgress=null){
         using var stream=new StreamReader(await response.Content.ReadAsStreamAsync(ct));
-        var reply=new Completion(delta);
+        var reply=new Completion(delta){OnCallReady=onCall};
         if(response.Content.Headers.ContentType?.MediaType=="application/json"){
             using var doc=JsonDocument.Parse(await stream.ReadToEndAsync(ct));
             reply.Accept(protocol,doc.RootElement,true);
@@ -74,6 +75,7 @@ internal static class ModelProtocol {
                 if(data=="")continue;
                 using var doc=JsonDocument.Parse(data);
                 reply.Accept(protocol,doc.RootElement,false);
+                onProgress?.Invoke(reply);
                 if(reply.Done)break;
             }
         }
@@ -88,27 +90,75 @@ internal static class ModelProtocol {
             public readonly StringBuilder Arguments=new();
         }
         readonly SortedDictionary<long,Chunk> calls=new();
+        long toolPayload;
+        readonly SortedSet<long> pending=new();
+        readonly HashSet<long> forced=new();
+        public Action<Call>? OnCallReady;
         public readonly StringBuilder Body=new(),Reasoning=new();
         public readonly List<object> ReasoningItems=new();
         readonly StringBuilder thinking=new(),signature=new();
         public string Finish="";
         public bool Done;
+        // Some compatible streams end with [DONE] without a finish_reason.
+        public bool EndedNormally=>calls.Count==0&&(Finish is "stop" or "end_turn" or "stop_sequence"||Finish==""&&Done);
         public long Prompt,Generated,Total;
         public long? Cached;
+        // A provider may send an initial usage sample, then only deltas until
+        // the final packet. Count new UTF-8 bytes once, including tool arguments.
+        long pendingBytes;
+        public long PendingTokens=>(Math.Max(0,pendingBytes)+2)/3;
         public double Seconds;
-        public Call[] Calls()=>calls.Values.Select(c=>new Call(c.Id!=""?c.Id:"call_"+Guid.NewGuid().ToString("N"),
-            c.Name,c.Arguments.Length==0?"{}":c.Arguments.ToString())).ToArray();
+        static Call MakeCall(Chunk c){
+            if(c.Id.Length==0)c.Id="call_"+Guid.NewGuid().ToString("N");
+            return new Call(c.Id,c.Name,c.Arguments.Length==0?"{}":c.Arguments.ToString());
+        }
+        public Call[] Calls()=>calls.Values.Select(MakeCall).ToArray();
+        static bool Parsable(string args){
+            if(args.Length==0)return false;
+            try{using var _=JsonDocument.Parse(args);return true;}catch(JsonException){return false;}
+        }
+        // Publish a call as soon as its arguments form complete JSON, strictly in call
+        // order, so the agent can start executing while the rest of the reply streams.
+        void FlushReady(){
+            if(OnCallReady==null)return;
+            while(pending.Count>0){
+                var index=pending.Min;
+                var c=calls[index];
+                if(c.Name.Length==0)break;
+                if(!forced.Contains(index)&&!Parsable(c.Arguments.ToString()))break;
+                pending.Remove(index);
+                OnCallReady(MakeCall(c));
+            }
+        }
         void Tool(long index,string id,string name,string args,bool complete=false){
-            if(!calls.TryGetValue(index,out var call))calls.Add(index,call=new());
+            // Bound storage for a single response, independent of the number of
+            // operations across a reply. Each model request gets a fresh decoder.
+            toolPayload+=id.Length+name.Length+args.Length;
+            if(!calls.TryGetValue(index,out var call)){
+                toolPayload+=64;
+                calls.Add(index,call=new());
+                pending.Add(index);
+            }
+            if(toolPayload>2*1024*1024||id.Length>1024||args.Length>32768||name.Length>256)
+                throw new InvalidDataException(T("工具请求数据过大。","Tool request payload is too large."));
             if(id!="")call.Id=id;
-            if(complete){if(name!="")call.Name=name;call.Arguments.Clear();}
+            if(complete){
+                // Responses sends the entire argument string again on completion.
+                pendingBytes-=Encoding.UTF8.GetByteCount(call.Arguments.ToString());
+                if(name!=""){pendingBytes-=Encoding.UTF8.GetByteCount(call.Name);call.Name=name;}
+                call.Arguments.Clear();
+            }
             else call.Name+=name;
+            pendingBytes+=Encoding.UTF8.GetByteCount(name)+Encoding.UTF8.GetByteCount(args);
             call.Arguments.Append(args);
-            if(calls.Count>10||call.Arguments.Length>32768||call.Name.Length>256)throw new InvalidDataException(T("工具调用数量或参数过长。","Too many tool calls or oversized arguments."));
+            if(call.Arguments.Length>32768||call.Name.Length>256)throw new InvalidDataException(T("工具调用参数过长。","Oversized tool arguments."));
+            if(complete)forced.Add(index);
+            FlushReady();
         }
         void Emit(string text,string reason=""){
             if(text.Length+reason.Length==0)return;
             Body.Append(text);Reasoning.Append(reason);
+            pendingBytes+=Encoding.UTF8.GetByteCount(text)+Encoding.UTF8.GetByteCount(reason);
             delta(text,reason);
         }
         void Usage(JsonElement u){
@@ -126,6 +176,7 @@ internal static class ModelProtocol {
             var kind=part.S("type");
             if(kind is "error" or "response.failed"||part.Get("error").ValueKind is JsonValueKind.Object or JsonValueKind.String)
                 throw new InvalidOperationException(T("模型服务返回错误，请检查模型、上下文和接口参数。","The model service returned an error. Check the model, context and API settings."));
+            var previous=Generated;
             Usage(part.Get("usage"));
             if(protocol=="responses")Responses(part,kind,full);
             else if(protocol=="messages")Messages(part,kind,full);
@@ -142,6 +193,7 @@ internal static class ModelProtocol {
                 }
                 if(full)Done=true;
             }
+            if(Generated!=previous)pendingBytes=0;
         }
         void Responses(JsonElement p,string kind,bool full){
             var index=p.N("output_index");
@@ -199,7 +251,7 @@ internal static class ModelProtocol {
                     if(d.S("type")=="signature_delta")signature.Append(d.S("signature"));
                     thinking.Append(d.S("thinking"));
                     Emit(d.S("text"),d.S("thinking"));break;
-                case "content_block_stop":End();break;
+                case "content_block_stop":End();if(calls.ContainsKey(p.N("index"))){forced.Add(p.N("index"));FlushReady();}break;
                 case "message_stop":Done=true;break;
             }
             if(full){

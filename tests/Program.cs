@@ -22,10 +22,25 @@ internal static class Test {
         var tools=new Tools(store,id,gate,(k,v)=>{if(k=="tool")view=(Step)v;});
         var ct=CancellationToken.None;
         Check(await tools.Run(new("1","calculate","{\"expression\":\"12 * 7\"}"),ct)=="84","calculation");
+        foreach(var (expression,expected) in new[]{("46341*46341","2147488281"),("2147483647+1","2147483648"),
+            ("(0-46341)*46341+0.5","-2147488280.5"),("9007199254740993+0","9007199254740993"),
+            ("sqrt(4)","2"),("2^3","8"),("-2**2","-4"),("2**3**2","512"),("1e9+6%4","1000000002"),
+            ("(-17)%5","3"),("17%-5","-3"),("round(2.5)","3"),("round_even(2.5)","2"),("ln(e)","1"),
+            ("round(2.675, 2)","2.68"),("round(-2.675,2)","-2.68"),("round_even(2.625,2)","2.62"),("round(1250,-2)","1300"),
+            ("log10(100)","2"),("2^96","79228162514264337593543950336"),("1e29","100000000000000000000000000000"),
+            ("0.1+0.2","0.3"),("-5//2","-3")})
+            Check(await tools.Run(new("large","calculate",JsonSerializer.Serialize(new{expression})),ct)==expected,"wide calculation "+expression);
+        foreach(var expression in new[]{"2^9999999","sqrt(-1)","1+++*3","7/0","0/0","1+","round(1,2,3)","round(1,1.5)"}){
+            var result=await tools.Run(new("invalid","calculate",JsonSerializer.Serialize(new{expression})),ct);
+            Check(result.StartsWith("Tool failed.")&&view?.State=="error"&&!tools.PermissionDenied,
+                "malformed or non-finite calculation is a tool error, never a denial: "+expression);
+        }
+        Check(await tools.Run(new("valid","calculate","{\"expression\":\"7*8\"}"),ct)=="56"&&view?.State=="done",
+            "a corrected expression still works in the same reply");
         Check(store.Config.Policy(id,"web_search")=="allow"&&!store.Config.Rules.ContainsKey("web_search"),"search is automatic without a toggle");
         Check(store.Config.Policy(id,"web_fetch")=="allow","full access by default");
         store.Change(s=>s.SetAccess(id,"ask"));
-        Check(new Store(store.Root).Config.Policy(id,"web_search")=="ask","strict mode saved for one chat");
+        Check(new Store(store.Root).Config.Policy(id,"web_search")=="ask","strict mode persists");
         var strict=tools.Run(new("strict","web_search","{\"query\":\"Prism\"}"),ct);
         Check(view?.OnceOnly==true&&!strict.IsCompleted,"strict search asks each time");
         gate.Reply(view!.Token!,"reject");await strict;
@@ -41,13 +56,26 @@ internal static class Test {
         Check(gate.Reply(view!.Token!,"reject"),"handle denial");
         await pending;
         Check(view.State=="denied","request not executed");
-        store.Change(s=>s.SetRule(id,"calculate","ask"));
+        Check((await tools.Run(call,ct)).StartsWith("Permission denied")&&tools.PermissionDenied,
+            "an explicit denial still prevents retries");
+        store.Change(s=>s.SetAccess(id,"ask"));
         var task=tools.Run(new("b","calculate","{\"expression\":\"2*3\"}"),ct);
-        gate.Reply(view.Token!,"chat");
-        Check(await task=="6"&&new Store(store.Root).Config.Policy(id,"calculate")=="allow","chat approval");
-        store.Change(s=>s.SetRule("","calculate","deny"));
-        Check(store.Config.Policy(id,"calculate")=="deny","deny wins");
-        store.Change(s=>s.SetRule("","calculate","allow"));
+        string token=view.Token!;
+        Check(!task.IsCompleted&&view.OnceOnly,"chat mode immediately applies to new calls");
+        store.Change(s=>s.SetAccess(id,"auto"));
+        Check(await task.WaitAsync(TimeSpan.FromSeconds(3))=="6"&&!gate.Reply(token,"once"),"changing chat mode releases pending calculation and expires old card");
+        store.Change(s=>s.SetAccess(id,"full"));
+        var implicitId=Guid.NewGuid().ToString("D");
+        store.Save(JsonSerializer.SerializeToElement(new{id=implicitId,messages=new[]{new{role="user",text="saved"}}}));
+        store.SetDefaultAccess("ask");
+        var reloaded=new Store(store.Root).Config;
+        Check(reloaded.AccessFor(id)=="full"&&reloaded.AccessFor(implicitId)=="full"&&reloaded.AccessFor(Guid.NewGuid().ToString())=="ask",
+            "defaults only affect new chats, including after a restart");
+        store.Delete(implicitId);
+        store.SetDefaultAccess("full");
+        store.Change(s=>s.SetAccess(id,"auto"));
+        store.Change(s=>s.Grant(id,"web_fetch","approved.test"));
+        Check(store.Config.Policy(id,"web_fetch","approved.test")=="allow"&&store.Config.Policy(id,"web_fetch","other.test")=="ask","chat approval is limited to the chosen host");
         Check(!WebTools.Public(IPAddress.Parse("127.0.0.1"))&&!WebTools.Public(IPAddress.Parse("::ffff:192.168.1.5"))&&!WebTools.Public(IPAddress.Parse("169.254.169.254")),"local fetch guard");
         using var cancel=new CancellationTokenSource();
         tools=new Tools(store,id,gate,(k,v)=>{if(k=="tool")view=(Step)v;});
@@ -55,7 +83,7 @@ internal static class Test {
         cancel.Cancel();
         try{await call2;throw new Exception("cancel ignored");}catch(OperationCanceledException){}
         Check(view.State=="stopped","cancel pending approval");
-        store.Change(s=>{s.SetAccess(id,"full");s.SetRule(id,"web_fetch","deny");});
+        store.Change(s=>{s.SetAccess(id,"full");s.Overrides[id]=new(){["web_fetch"]="deny"};});
         Check(store.Config.Policy(id,"web_fetch")=="deny","full access respects per-tool denial");
         store.Change(s=>s.SetAccess(id,"ask"));store.Delete(id);
         Check(!store.Config.Overrides.ContainsKey(id)&&!store.Config.Access.ContainsKey(id),"chat permission cleanup");
@@ -87,6 +115,184 @@ internal static class Test {
         Check(store.List().Count==0&&!store.Config.Labels.ContainsKey(id),"permanent removal clears sidebar data");
         store.Change(s=>s.Projects.Remove(project));
     }
+    static async Task TestComputerUse(){
+        var root=Path.Combine(Path.GetTempPath(),"PrismComputerTest-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try{
+            var store=new Store(root);
+            var id=Guid.NewGuid().ToString("D");
+            Check(store.Config.Policy(id,"computer_tree")=="deny"&&store.Config.Policy(id,"computer_click")=="deny","computer use is off by default");
+            var off=new Tools(store,id,new Consent(),(_,_)=>{});
+            Check(!off.HasComputerTools&&!off.Enabled().Any(t=>JsonSerializer.SerializeToElement(t).Get("function").S("name").StartsWith("computer_")),"computer tools are hidden until enabled");
+            store.Change(s=>{s.ComputerUse=true;s.SetAccess(id,"auto");});
+            var on=new Tools(store,id,new Consent(),(_,_)=>{});
+            Check(on.HasComputerTools&&on.Enabled().Any(t=>JsonSerializer.SerializeToElement(t).Get("function").S("name")=="computer_click"),"computer tools are offered when enabled");
+            Check(store.Config.Policy(id,"computer_tree")=="allow"&&store.Config.Policy(id,"computer_wait")=="allow"&&store.Config.Policy(id,"computer_click")=="ask","auto mode reads freely and asks before actions");
+            Check(store.Config.Policy(id,"computer_window")=="ask"&&store.Config.Policy(id,"computer_window",null,true)=="allow","window actions require approval but listing does not");
+            store.Change(s=>s.Grant(id,"computer_click",null));
+            Check(store.Config.Policy(id,"computer_click")=="allow","chat approval covers a computer action");
+            store.Change(s=>s.SetAccess(id,"ask"));
+            Check(store.Config.Policy(id,"computer_tree")=="ask","strict mode asks even for observation");
+            var gate=new Consent();
+            Step? pending=null;
+            var remote=new Tools(store,id,gate,(kind,value)=>{if(kind=="tool")pending=(Step)value;},remoteModel:true);
+            var text=new string('a',75)+"\nlast line";
+            var request=remote.Run(new("ui","computer_type",JsonSerializer.Serialize(new{text})),CancellationToken.None);
+            Check(!request.IsCompleted&&pending is {OnceOnly:true,State:"asking"}&&pending.Input.EndsWith(text)&&
+                (pending.Info.Contains("自定义模型")||pending.Info.Contains("configured model")),"computer consent shows full input and remote model disclosure");
+            var oldToken=pending!.Token!;
+            store.Change(s=>s.ComputerUse=false);
+            Check((await request.WaitAsync(TimeSpan.FromSeconds(3))).StartsWith("Permission denied")&&!gate.Reply(oldToken,"once"),
+                "switching computer use off immediately cancels pending consent and expires its card");
+            store.Change(s=>{s.ComputerUse=true;s.SetAccess(id,"auto");});
+            Check(store.Config.Policy(id,"computer_click")=="ask","re-enabling computer use never restores old grants");
+            store.Change(s=>s.SetAccess(id,"full"));
+            Check(store.Config.Policy(id,"computer_pointer")=="allow"&&store.Config.Policy(id,"computer_click")=="allow","full access allows enabled computer tools");
+            store.Change(s=>s.ComputerUse=false);
+            Check(store.Config.Policy(id,"computer_click")=="deny"&&!new Store(store.Root).Config.ComputerUse,"disabling hides every computer tool");
+            store.Change(s=>s.ComputerUse=true);
+            Check(new Store(store.Root).Config.ComputerUse,"computer use preference persists");
+            var tools=new Tools(store,id,new Consent(),(_,_)=>{});
+            var listed=await tools.Run(new("w","computer_window","{\"action\":\"list\"}"),CancellationToken.None);
+            Check(listed.StartsWith("Visible windows"),"window list runs from the tool");
+            var bad=await tools.Run(new("b","computer_pointer","{\"action\":\"fly\",\"x\":1,\"y\":1}"),CancellationToken.None);
+            Check(bad.StartsWith("Tool failed"),"invalid pointer action reports a tool error");
+            var after=await tools.Run(new("w2","computer_window","{\"action\":\"list\"}"),CancellationToken.None);
+            Check(after.StartsWith("Visible windows"),"a recoverable error does not disable the tool for the turn");
+        } finally { try{Directory.Delete(root,true);}catch{} }
+    }
+    static void TestUpdateStatus(){
+        var snapshot=JsonSerializer.SerializeToElement(new{
+            engine="0.1.94",control="0.1.96",controlRestart=true,instances=Array.Empty<object>(),
+            installed=new{models=new[]{new{model="nemo",family="nemochonk",ready=true,context=262144,
+                tuning=new{ling_mtp="auto",temperature=1},draft=new{name="DMTP-5",enabled=false,ready=false,bytes=3200000000L,path="private"}}}},
+            service=new{},catalog=Array.Empty<object>(),checking=false,
+            jobs=new[]{new{kind="update",state="running",updates=new[]{new{id="strata-nemochonk",phase="download",percent=43}}}}
+        });
+        var status=JsonSerializer.SerializeToElement(Strata.Status(snapshot),Store.Json);
+        var model=status.Get("models")[0];
+        Check(model.Get("draft").S("name")=="DMTP-5"&&model.Get("draft").N("bytes")==3200000000L&&!model.Get("draft").Get("enabled").GetBoolean()
+            &&model.Get("draft").Get("path").ValueKind==JsonValueKind.Undefined&&model.Get("tuning").S("ling_mtp")=="auto",
+            "draft recommendations pass through alongside automatic model settings without file paths");
+        Check(status.S("control")=="0.1.96"&&status.S("engine")=="0.1.94"&&status.Get("controlRestart").GetBoolean(),
+            "installed Control version and pending restart reach the window separately from the general engine");
+        var update=status.Get("jobs")[0].Get("updates")[0];
+        Check(update.S("id")=="strata-nemochonk"&&update.S("phase")=="download"&&update.N("percent")==43,
+            "engine identity, phase and download progress reach the window");
+    }
+    static void TestProtocolStreaming(){
+        static JsonElement J(string json){using var d=JsonDocument.Parse(json);return d.RootElement.Clone();}
+        var ready=new List<Call>();
+        var reply=new ModelProtocol.Completion((_,_)=>{}){OnCallReady=ready.Add};
+        reply.Accept("chat",J("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"computer_click","arguments":"{\"target\":"}}]}}]}"""),false);
+        Check(ready.Count==0&&reply.Calls().Length==1,"early call waits for complete arguments");
+        reply.Accept("chat",J("""{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"e12\"}"}}]}}]}"""),false);
+        Check(ready.Count==1&&ready[0].Id=="call_a"&&ready[0].Args=="{\"target\":\"e12\"}","tool call runs as soon as its arguments are complete");
+        reply.Accept("chat",J("""{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"computer_key","arguments":"{\"keys\":"}},{"index":2,"id":"call_c","function":{"name":"computer_wait","arguments":"{\"ms\":100}"}}]}}]}"""),false);
+        Check(ready.Count==1,"later calls wait in order for the earlier call");
+        reply.Accept("chat",J("""{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"enter\"}"}}]},"finish_reason":"tool_calls"}]}"""),false);
+        Check(ready.Count==3&&ready[1].Id=="call_b"&&ready[2].Id=="call_c"&&reply.Calls().Select(c=>c.Id).SequenceEqual(new[]{"call_a","call_b","call_c"}),"calls are published and replayed in order with stable ids");
+        ready.Clear();
+        var msg=new ModelProtocol.Completion((_,_)=>{}){OnCallReady=ready.Add};
+        msg.Accept("messages",J("""{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"computer_wait","input":{}}}"""),false);
+        Check(ready.Count==0,"anthropic call waits for partial json");
+        msg.Accept("messages",J("""{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"ms\":250}"}}"""),false);
+        Check(ready.Count==1&&ready[0].Id=="toolu_1"&&ready[0].Args=="{\"ms\":250}","anthropic arguments stream into an early call");
+        msg.Accept("messages",J("""{"type":"content_block_stop","index":0}"""),false);
+        Check(ready.Count==1&&msg.Calls().Length==1,"completed block does not duplicate the call");
+        ready.Clear();
+        var resp=new ModelProtocol.Completion((_,_)=>{}){OnCallReady=ready.Add};
+        resp.Accept("responses",J("""{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_r","name":"computer_tree","arguments":""}}"""),false);
+        resp.Accept("responses",J("""{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"mode\":\"full\"}"}"""),false);
+        Check(ready.Count==1&&ready[0].Id=="call_r"&&ready[0].Name=="computer_tree","responses arguments publish the call early");
+        resp.Accept("responses",J("""{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{\"mode\":\"full\"}"}"""),false);
+        resp.Accept("responses",J("""{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_r","name":"computer_tree","arguments":"{\"mode\":\"full\"}"}}"""),false);
+        Check(ready.Count==1,"responses completion events do not duplicate the call");
+    }
+    static string IdOf(string tree,string role,string name){
+        foreach(var line in tree.Split('\n')){
+            var m=System.Text.RegularExpressions.Regex.Match(line.Trim(),"^e(\\d+)\\s+"+System.Text.RegularExpressions.Regex.Escape(role)+"\\s+\""+System.Text.RegularExpressions.Regex.Escape(name)+"\"");
+            if(m.Success)return "e"+m.Groups[1].Value;
+        }
+        throw new Exception("missing "+role+" "+name+" in tree:\n"+tree);
+    }
+    static async Task ComputerLiveTest(){
+        var title="Prism Computer Self-Test "+Guid.NewGuid().ToString("N");
+        var box=new System.Windows.Controls.TextBox{Text="Initial",Width=220,Height=26};
+        var secret=new System.Windows.Controls.PasswordBox{Password="synthetic-hidden-value",Width=220,Height=24};
+        System.Windows.Automation.AutomationProperties.SetName(box,"Name box");
+        var check=new System.Windows.Controls.CheckBox{Content="Enable option"};
+        var button=new System.Windows.Controls.Button{Content="Apply",Width=90,Height=28};
+        var status=new System.Windows.Controls.TextBlock{Text="Idle"};
+        button.Click+=(_,_)=>status.Text="Applied:"+box.Text;
+        var panel=new System.Windows.Controls.StackPanel{Margin=new Thickness(12)};
+        panel.Children.Add(new System.Windows.Controls.TextBlock{Text="Prism UIA self-test",Margin=new Thickness(0,0,0,6)});
+        panel.Children.Add(box);panel.Children.Add(check);panel.Children.Add(button);panel.Children.Add(status);panel.Children.Add(secret);
+        var window=new Window{Title=title,Width=320,Height=230,Left=40,Top=40,ShowInTaskbar=true,ShowActivated=false,WindowStartupLocation=WindowStartupLocation.Manual,Content=panel};
+        try{
+            window.Show();
+            await Task.Delay(450);
+            // A service desktop reports IsWindowVisible=false even for a shown
+            // WPF window. Supply only our own handle there. Control discovery,
+            // element validation, and every UIA action still use Windows.
+            var handle=new WindowInteropHelper(window).Handle;
+            bool isolated=System.Diagnostics.Process.GetCurrentProcess().SessionId==0;
+            bool shown=true;
+            var fixture=new VisibleWindow(handle,(uint)Environment.ProcessId,title,"Prism.Tests",false,false);
+            ComputerEngine Engine()=>isolated?new ComputerEngine{
+                Windows=()=>shown?[fixture]:[],
+                IsVisible=h=>shown&&handle==h
+            }:new ComputerEngine{Windows=()=>ComputerInput.Windows(-1)};
+            var engine=Engine();
+            string tree1="",tree2="",list="",typedOutput="",clickOutput="";
+            bool stale=false;
+            try{
+                await Task.Run(()=>{
+                    tree1=engine.Tree(title,true,8,200,false);
+                    var edit=IdOf(tree1,"Edit","Name box");
+                    var btn=IdOf(tree1,"Button","Apply");
+                    var chk=IdOf(tree1,"CheckBox","Enable option");
+                    Check(!tree1.Contains("synthetic-hidden-value"),"password values stay out of the UI tree");
+                    var other=Engine();
+                    var nextTree=other.Tree(title,true,8,200,false);
+                    Check(IdOf(nextTree,"Button","Apply")!=btn,"separate replies have separate element ids");
+                    bool rejected=false;
+                    try{other.Click(btn,false,"left");}catch(InvalidOperationException){rejected=true;}
+                    Check(rejected,"another reply cannot act on a previous element id");
+                    using var cancelled=new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+                    bool stopped=false;
+                    try{engine.Run(()=>engine.Wait(4500,title),cancelled.Token);}catch(OperationCanceledException){stopped=true;}
+                    Check(stopped,"a stopped wait cannot read the UI again");
+                    if(isolated){
+                        shown=false;
+                        bool disappeared=false;
+                        try{engine.Click(btn,false,"left");}catch(InvalidOperationException){disappeared=true;}
+                        Check(disappeared,"a missing target window cannot receive a click");
+                        shown=true;
+                    }
+                    var typed=engine.Type("Hello 世界",edit,false);
+                    typedOutput=typed.Output;
+                    var click=engine.Click(btn,false,"left");
+                    clickOutput=click.Output;
+                    engine.Click(chk,false,"left");
+                    tree2=engine.Tree(title,false,8,200,false);
+                    list=engine.WindowAction("list",null).Output;
+                    try{engine.Click("e999999",false,"left");}catch(InvalidOperationException){stale=true;}
+                });
+            }catch(Exception ex){
+                throw new Exception("computer live engine failed: "+ex.Message+"\nTREE:\n"+tree1+"\nDIFF:\n"+tree2,ex);
+            }
+            Check(box.Text=="Hello 世界","live ValuePattern writes text into the edit control");
+            Check(check.IsChecked==true,"live TogglePattern flips the checkbox");
+            await Task.Delay(200);
+            Check(status.Text=="Applied:Hello 世界","live button invoke runs the app handler");
+            Check(tree1.Contains("Button \"Apply\"")&&tree1.Contains("CheckBox \"Enable option\"")&&tree1.Contains("Edit \"Name box\""),"live control tree exposes WPF controls with names");
+            Check(typedOutput.Contains("Hello 世界")&&clickOutput.Contains("Applied:Hello 世界"),"live action results include the updated UI diff");
+            Check(stale,"stale element id is rejected with a clear error");
+            Check(list.Contains(title),"window list includes the test window");
+            Console.WriteLine("OK computer live "+tree1.Split('\n')[0]);
+        }finally{try{window.Close();}catch{}}
+    }
     static void TestBranch(Store store){
         var id=Guid.NewGuid().ToString("D");
         var project=Guid.NewGuid().ToString("D");
@@ -101,7 +307,7 @@ internal static class Test {
         store.Save(JsonSerializer.SerializeToElement(new{id,title="original",projectId=project,model="model",effort="high",contextLimit=16384,
             messages,summary=new{count=4,text="includes second"},queue=new[]{new{text="queued"}}}));
         store.Organize("chat",id,"rename","renamed");
-        store.Change(s=>{s.SetAccess(id,"ask");s.SetRule(id,"web_fetch","deny");s.SetRule(id,"calculate","allow");});
+        store.Change(s=>{s.SetAccess(id,"ask");s.Overrides[id]=new(){["web_fetch"]="deny",["calculate"]="allow"};});
         try{store.Branch(id,2);throw new Exception("forked a question");}catch(InvalidOperationException){}
         var branch=store.Branch(id,1);
         var copy=branch.S("id");
@@ -115,9 +321,17 @@ internal static class Test {
         var last=store.Branch(id,5);
         Check(last.Get("summary").N("count")==4&&store.Read(id).Get("messages").GetArrayLength()==6&&store.Read(id).Get("queue").GetArrayLength()==1,"branch preserves applicable summary and leaves original unchanged");
         store.Delete(last.S("id"));
+        messages[5]=new{role="assistant",text="answer three",contextChanges=new[]{new{kind="manual",count=2}}};
+        store.Save(JsonSerializer.SerializeToElement(new{id,projectId=project,messages,summary=new{count=2,messageIndex=5,text="manual after third"}}));
+        var before=store.Branch(id,3);
+        var after=store.Branch(id,5);
+        Check(!before.TryGetProperty("summary",out _)&&after.Get("summary").N("messageIndex")==5&&
+            after.Get("messages")[5].Get("contextChanges")[0].S("kind")=="manual","branch cannot inherit later manual compression of earlier turns");
+        store.Delete(before.S("id"));
+        store.Delete(after.S("id"));
         store.Delete(id);
         var verify=new Store(store.Root);
-        Check(!File.Exists(Path.Combine(store.Root,"Chats",id+".json"))&&!verify.Config.Access.ContainsKey(id)&&
+        Check(!File.Exists(Path.Combine(store.Root,"Chats",id+".json"))&&
             !verify.Config.Labels.ContainsKey(id)&&!verify.Config.Overrides.ContainsKey(id),"permanent deletion removes source snapshot and settings after restart");
         Check(File.ReadAllText(original)=="fixture"&&verify.Read(copy).Get("messages").GetArrayLength()==2,"source file and independent branch survive deletion");
         store.Delete(copy);
@@ -175,19 +389,35 @@ internal static class Test {
             try{
                 string folder=Path.GetFullPath(args[0]);
                 var store=new Store(Path.Combine(folder,"Test-"+Guid.NewGuid().ToString("N")));
+                if(args.Contains("browser-only")){
+                    await DesktopTests.Browser(store.Root);
+                    result=0;
+                    return;
+                }
                 store.Change(s=>s.Port=Port());
                 var downloads=Directory.CreateDirectory(Path.Combine(store.Root,"已选模型 目录")).FullName;
                 Check(Shell.ModelFolderPicker(downloads).InitialDirectory==downloads,"model picker opens the configured folder");
                 Check(Shell.ModelFolderPicker(Path.Combine(downloads,"missing","models")).InitialDirectory==downloads,"model picker falls back to nearest existing ancestor");
                 Check(Shell.ModelFolderPicker(folder).InitialDirectory==folder,"model picker follows changed settings");
                 await TestTools(store);
-                await ConversationTests.Verify(store.Root);
+                await TestComputerUse();
+                TestUpdateStatus();
+                TestProtocolStreaming();
+                await WorkspaceTests.Verify(store.Root);
+                await ExtraToolTests.Verify(store.Root);
+                await GoalTests.Verify(store.Root);
+                ConversationTests.Verify(store.Root);
+                PersonalTests.Verify(store.Root);
+                DesktopTests.Verify(store.Root);
+                await ProjectTests.Verify(store.Root);
                 TestBranch(store);
                 await WebSearchTests.Verify(store.Root);
                 if(args.Contains("providers"))await WebSearchTests.Live();
                 await Connections.Verify(store);
                 await ServiceKeyTests.Verify(store.Root);
                 if(args.Contains("keys")){await ServiceKeyTests.Live(store.Root,Port());result=0;return;}
+                if(args.Contains("browser"))await DesktopTests.Browser(store.Root);
+                if(args.Contains("computer")){await ComputerLiveTest();result=0;return;}
                 if(args.Contains("offline")){result=0;return;}
                 if(args.Contains("network")){
                     PublicSearch.Diagnostic=Console.WriteLine;
@@ -570,7 +800,7 @@ internal static class Test {
                 if(args.Contains("auto")){
                     await JS("document.querySelector('nav button[aria-label=设置]').click()");
                     await Wait("document.querySelector('.compaction-row')");
-                    await JS("(()=>{const e=document.querySelector('input[aria-label=触发比例]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'10');e.dispatchEvent(new Event('input',{bubbles:true}))})()");
+                    await JS("(()=>{const e=document.querySelector('input[aria-label=自动压缩触发比例]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'10');e.dispatchEvent(new Event('input',{bubbles:true}))})()");
                     await Wait("document.querySelector('.compaction-row').innerText.includes('10%')");
                     await JS("document.querySelector('.back').click()");
                     await JS("document.querySelector('.usage').click()");

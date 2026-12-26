@@ -7,6 +7,8 @@
 .history .row.current,.history .row:is(.menu-open,:hover,:focus-within){color:var(--text);background:color-mix(in srgb,var(--text) 7%,transparent)}
 .history .row.menu-open .glyph{opacity:1}
 .history .row>button:disabled{opacity:1}
+.history .conversation :is(.dot,.activity-dots){margin-left:auto;margin-right:3px}
+.history .conversation .activity-dots{gap:3px;--dot-rise:-2px}
 .history .row button.glyph,.history .group-title button{width:21px;height:21px;color:var(--dim);border-radius:5px}
 .history .row .glyph:hover,.history .row .project-add:not(:disabled):is(:hover,:focus-visible),.history .row:hover .project-add:not(:disabled){background:var(--canvas);box-shadow:0 1px 3px #1111;color:var(--text)}
 .history .group-title{display:flex;align-items:center;gap:3px;padding-right:4px}
@@ -21,12 +23,9 @@
 .workspace-group[data-drop=after]{box-shadow:0 2px var(--blue)}
 @media(hover:none){.history .group-title button{opacity:1}}
 @media(prefers-reduced-motion:reduce){.history .group-title button{transition:none}}
-.history .project-row svg,.history .archived-project svg{height:14px;width:14px}
+.history .project-row svg{height:14px;width:14px}
 .history .project-chats .row>button:first-child{padding-left:29px}
 .start-project-chat{font-size:12px;color:var(--dim);width:100%;height:28px;justify-content:flex-start;padding-left:30px}
-.history .archive-toggle{margin:16px 0 4px;display:flex;width:100%;padding:6px 9px;justify-content:flex-start;color:var(--dim);font-size:12px}
-.archive-toggle svg{width:14px;height:14px}
-.archive-toggle span{margin-left:auto;font-variant-numeric:tabular-nums}
 .history-menu{
   position:fixed;z-index:32;width:160px;padding:5px 6px;border:1px solid var(--line);border-radius:9px;
   background:var(--canvas);box-shadow:0 7px 22px #1c253416,0 1px 4px #1c25340a

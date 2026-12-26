@@ -1,8 +1,10 @@
 """Source order for model files, scoped to Control's packaged installer process."""
 import errno
 import importlib.util
+import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -95,6 +97,36 @@ class InstallerProcesses:
         return subprocess.Popen(cmd, *args, **kwargs)
 
 
+def fetch_draft(setup, model, label):
+    """Only fetch Control's own companion beside this installed model."""
+    from model_defaults import SIDECARS, sidecar_ready
+    from strata_control import state_epoch
+
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", model):
+        raise ValueError("Invalid installation ID")
+    recipe = Path(os.environ["STRATA_INSTALL_DIR"]) / f"strata-{model}.json"
+    cfg = json.loads(recipe.read_text(encoding="utf-8-sig"))
+    kind = {"muse-glimmer": "glimmer", "nemochonk": "nemochonk", "deepseek41": "dsv41"}.get(cfg.get("arch"))
+    if not kind or cfg.get("custom") or cfg.get("own_gguf_dir") or not state_epoch.untouched(cfg):
+        raise ValueError("Not a managed installation")
+    expected, attr, key = SIDECARS[kind]
+    family = getattr(setup, kind + "_family")
+    name = getattr(family, attr)
+    args = cfg["args"]
+    path = Path(args[args.index("--model") + 1])
+    if expected != label or not path.is_absolute() or not path.is_file() or Path(name).name != name:
+        raise ValueError("Model or drafter changed")
+    if sidecar_ready(family, cfg, name, key):
+        return
+    dst = path.with_name(name)
+    if cfg.get(key) and Path(cfg[key]) != dst or dst.is_symlink():
+        raise ValueError("Nonstandard drafter location")
+    fetch = getattr(setup, kind + "_fetch")
+    fetch(None, name, path.parent, False)
+    if not sidecar_ready(family, cfg, name, key):
+        raise ValueError("Incomplete drafter")
+
+
 def main():
     sys.argv.pop(0)
     script = Path(sys.argv[0]).resolve()
@@ -109,10 +141,21 @@ def main():
     module = importlib.util.module_from_spec(spec)
     sys.modules[script.stem] = module
     spec.loader.exec_module(module)
+    sys.path.append(str(Path(__file__).resolve().parent))
     if script.name == "strata_mcp.py":
+        if "--install-job" not in sys.argv:
+            from model_defaults import extend_catalog
+            extend_catalog(module.Strata)
         module.subprocess = InstallerProcesses(root)
         return module.main()
     use_sources(module)
+    if sys.argv[1:2] == ["--prism-draft"]:
+        from strata_control.parentwatch import exit_with_parent
+        exit_with_parent()
+        module.jsonl_start()
+        fetch_draft(module, *sys.argv[2:])
+        module.event("done", exit_code=0)
+        return 0
     module.say("  Prism: ModelScope -> hf-mirror.com -> huggingface.co")
     code = module.main() or 0
     module.event("done", exit_code=code, run_config=str(module._RUN_CONFIGS[-1]) if module._RUN_CONFIGS else None)

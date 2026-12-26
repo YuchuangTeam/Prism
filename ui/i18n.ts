@@ -10,5 +10,5 @@ export function tr(key:keyof typeof en,...args:(string|number)[]):string{
   return args.length?value.replace(/\{(\d+)\}/g,(_,i)=>String(args[+i])):value
 }
 export function deletionWarning(){
-  return tr("如本地模型仍缓存此对话，将卸载该模型以清除缓存。")
+  return tr("本地模型将保持加载，引擎内存中可能暂时保留对话缓存。")
 }

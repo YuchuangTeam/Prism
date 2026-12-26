@@ -1,6 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {contextOptions,loadModel,withContext} from "../runtime/context.mjs"
+import {contextOptions,loadModel,loadContext,withContext} from "../runtime/context.mjs"
 
 const K=1024
 const entry={model:"glimmer-x",ready:true,context:256*K}
@@ -71,7 +71,64 @@ test("an unconfirmed context or rejected load restores the previous recipe unles
   }
 })
 
-import {loadFields,loadArguments} from "../runtime/loading.mjs"
+import {loadFields,loadArguments,draftInfo,profileSettings} from "../runtime/loading.mjs"
+import {validateNativeSettings} from "../third_party/strata-host/server/native-settings.mjs"
+
+test("a catalog refresh updates only automatic options, by exact build, on screen and at load",async()=>{
+  const native=backend()
+  const model=native.model
+  const saved=native.settings
+  native.settings=id=>({values:{...saved(id).values,ling_mtp:"on",glimmer_effort:"xhigh",sampling:{temperature:1,top_p:.95}}})
+  const plan={context:128*K,contexts:[8*K,128*K],values:{ling_mtp:"auto",temperature:.9,parallel:1,env:"never"},
+    draft:{name:"DFlash-2",enabled:false,ready:true,filename:"private"}}
+  const variant={...family.sizes[0],prismDefaults:plan}
+  const current={families:[{...family,sizes:[{id:"other",prismDefaults:{values:{temperature:.2}}},variant]}]}
+  native.state=()=>({installed:{models:[model]},catalog:current})
+  assert.equal(loadFields(native,model).temperature,.9)
+  assert.equal(loadFields(native,model).ling_mtp,"auto")
+  assert.equal(loadContext(current,model),128*K)
+  assert.equal(loadContext(current,{...model,contextChosen:true}),256*K)
+  assert.deepEqual(draftInfo(current,model),{name:"DFlash-2",enabled:false,ready:true})
+  const args=changes=>loadArguments(native,model,changes,validateNativeSettings)
+  assert.deepEqual(args().values,{sampling:{temperature:.9,top_p:.95},parallel:1,ling_mtp:"off"})
+  plan.values.temperature=.75
+  plan.values.glimmer_effort="high"
+  plan.draft.enabled=true
+  assert.equal(loadFields(native,model).temperature,.75)
+  assert.equal(args().values.ling_mtp,"on")
+  plan.draft.ready=false
+  assert.equal(args().values.ling_mtp,"on")
+  assert.deepEqual(args().missingDraft,{name:"DFlash-2",auto:true})
+  const options=args({temperature:0,parallel:2,ling_mtp:"off"})
+  assert.equal(options.missingDraft,undefined)
+  assert.deepEqual(options.values,{sampling:{temperature:0,top_p:.95},parallel:2,ling_mtp:"off",glimmer_effort:"high"})
+  await loadModel(native,model.model,null,options)
+  assert.equal(native.saves.length,0)
+  assert.equal(native.requests[0].contextChosen,undefined)
+  assert.deepEqual(native.requests[0].values.args,["--ctx","131072","--device","0"])
+  assert.equal(native.requests[0].values.parallel,2)
+  assert.equal(loadFields(native,{...model,custom:true}).temperature,1)
+  assert.equal(draftInfo(current,{...model,custom:true}),undefined)
+  delete variant.prismDefaults
+  assert.equal(loadFields(native,model).temperature,1)
+  assert.deepEqual(args(),{})
+})
+
+test("standalone profile effort choices become engine keys, including explicit off and inherited values",()=>{
+  assert.deepEqual(profileSettings({nemo_effort:"off",sampling:{temperature:0}}),{reasoning_effort:"none",sampling:{temperature:0}})
+  assert.deepEqual(profileSettings({glimmer_effort:"high"}),{reasoning_effort:"high"})
+  assert.deepEqual(profileSettings({dsv41_effort:null,reasoning_effort:"low"}),{})
+  assert.deepEqual(profileSettings({effort:"low"}),{effort:"low"})
+})
+
+test("the private profile enables existing draft keys even on older recipes",()=>{
+  const deep={arch:"deepseek41",mtp:true,dsv41_dspark:"a.gguf",args:["--dspark","off"]}
+  assert.deepEqual(profileSettings(deep).args,["--dspark","auto","--dspark-gguf","a.gguf"])
+  assert.equal(profileSettings(deep).args.length,4)
+  const glimmer={arch:"muse-glimmer",mtp:true,glimmer_draft:"b.gguf",args:[]}
+  assert.deepEqual(profileSettings(glimmer).args,["--draft","b.gguf"])
+  assert.deepEqual(profileSettings({...glimmer,mtp:false,args:[]}).args,[])
+})
 
 test("family-specific settings never pass arbitrary host options and preserve other sampling values",async()=>{
   const native=backend()

@@ -10,25 +10,40 @@
 .jump svg{width:18px;height:18px}
 .jump.working{width:40px}
 .jump.working:not(:hover):not(:focus-visible) svg{display:none}
-.jump span{display:flex;gap:4px}
 .jump:is(:hover,:focus-visible) span{display:none}
-.jump i{width:4px;height:4px;border-radius:50%;background:var(--sub)}
-@media(prefers-reduced-motion:no-preference){
-  .jump i{animation:bounce-dot 1.08s ease-in-out infinite}
-  .jump i:nth-child(2){animation-delay:.13s}
-  .jump i:nth-child(3){animation-delay:.26s}
-  @keyframes bounce-dot{0%,60%,100%{transform:translateY(0);opacity:.62}30%{transform:translateY(-3px);opacity:1}}
-}
 .controls{border-top:1px dashed var(--line);padding-top:7px;flex-wrap:nowrap}
 .controls .send{border-radius:10px}
 .controls :is(.access,.pick):disabled{opacity:.76}
 .controls .access,.controls .pick{gap:5px}
 .controls .pick{flex:0 1 auto;max-width:53%;min-width:0}
 .controls .pick small{font-size:12px}
+.controls .pick .next-model{flex-shrink:0;font-size:11px;line-height:18px;color:var(--blue);border-radius:5px;padding:0 4px;background:color-mix(in srgb,var(--blue) 8%,transparent)}
 .controls .pick svg,.controls .access .choice-arrow{width:13px;height:13px}
 .controls button[aria-expanded=true]{background:var(--soft)}
 .controls .access.full,.access-list .full[aria-checked=true],.access-list .full[aria-checked=true] small{color:#b5481d}
 :root[data-theme=dark] :is(.controls .access.full,.access-list .full[aria-checked=true],.access-list .full[aria-checked=true] small){color:#ffa27e}
+.controls .goal-chip{
+  --chip:#f6e5f3;--mark:#ec5094;display:inline-flex;height:28px;padding:0 9px;gap:6px;
+  border-radius:8px;background:var(--chip);color:#cf367b;font-size:12px;line-height:1;
+}
+:root[data-theme=dark] .controls .goal-chip{--chip:#492a3e;--mark:#ff82b8;color:#ffabd1}
+.controls .goal-chip:is(:hover,:focus-visible){background:var(--chip)}
+.controls .goal-chip:focus-visible{box-shadow:0 0 0 1px var(--mark)}
+.controls .goal-chip svg{color:var(--mark);width:13px;height:13px;stroke-width:2}
+.controls .goal-chip .goal-chip-close{display:none;border-radius:50%;background:var(--mark);color:var(--chip);padding:2px;stroke-width:2.7}
+.controls .goal-chip:is(:hover,:focus-visible) svg:first-child{display:none}
+.controls .goal-chip:is(:hover,:focus-visible) .goal-chip-close{display:block}
+.controls .goal-bookmark{height:28px;gap:4px;padding-inline:6px}
+.controls .goal-bookmark svg{width:14px;height:14px}
+.goal-limit{font-size:12px;color:var(--red);padding:0 5px 7px}
+@container(max-width:590px){
+  .controls .goal-bookmark span,.controls:has(.goal-chip) .pick small{display:none}
+  .controls:has(.goal-chip) .pick{padding-inline:3px}
+}
+@container(max-width:390px){
+  .controls:has(.goal-chip) .pick :is(span,.choice-arrow){display:none}
+  .controls:has(.goal-chip) .pick{flex:none}
+}
 @container(min-width:455px) and (max-width:630px){
   .controls .access{width:auto;padding-inline:4px}
   .controls .access span{display:inline}
@@ -126,8 +141,10 @@
 .turn-trigger svg:last-child{transition:transform .12s}
 .turn-trigger[aria-expanded=true] svg:last-child{transform:rotate(90deg)}
 .turn-details{padding:4px 10px 3px 16px;margin:5px 0 13px 9px;border-left:1px solid var(--border)}
-.turn-details .prose{font-size:13px;line-height:22px;margin:3px 0 12px;color:var(--sub)}
+.prose+.turn-process,.prose+.step{margin-top:8px}
 .turn-details .reason>div{font-size:12.5px}
+.turn-details .prose{color:var(--chat-text);margin:10px 0}
+.turn-details .prose:first-child{margin-top:0}
 .commands button:not(:disabled)[aria-selected=false]:hover{background:transparent}
 .action-tooltip{
   position:fixed;z-index:50;pointer-events:none;transform:translateX(-50%);
@@ -138,3 +155,155 @@
 :root[data-theme=dark] .action-tooltip{background:#34363b;box-shadow:0 0 0 1px var(--border),0 3px 12px #0004}
 @keyframes action-hint{from{opacity:0}to{opacity:1}}
 @media(prefers-reduced-motion:reduce){.action-tooltip{animation:none}}
+
+/* Chat goals and pending questions stay outside the scrolling transcript. */
+.question-card{
+  width:100%;margin-bottom:8px;border:1px solid var(--border);border-radius:20px;
+  color:var(--chat-text);background:var(--canvas);box-shadow:0 3px 14px #17295006;
+  font:13px/1.55 var(--chat-font);overflow-wrap:anywhere
+}
+.goal-bar{
+  --goal-mark:#ec5094;position:relative;background:#f6f6f6;color:var(--chat-text);border-radius:16px 16px 0 0;
+  margin-bottom:-17px;padding:0 10px 17px 12px;font:12px/1.5 var(--chat-font)
+}
+:root[data-theme=dark] .goal-bar{background:#2a2b2e;--goal-mark:#ff82b8}
+.goal-bar+:is(.composer,.question-card){position:relative;box-shadow:none}
+.workspace .goal-bar+.composer{border-radius:16px;box-shadow:none}
+.goal-line,.asked-question{display:flex;align-items:center;gap:5px}
+.goal-line{height:36px}
+.goal-label{min-width:0;justify-content:flex-start;padding:4px 1px;gap:8px}
+.goal-label:not(:disabled):hover{background:transparent}
+.goal-label>svg{width:13px;height:13px;color:var(--goal-mark);stroke-width:2}
+.goal-label strong{flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+.goal-label span,.goal-note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sub)}
+.goal-line .glyph{width:27px;height:26px;color:var(--chat-muted);border-radius:6px}
+.goal-line .glyph svg{width:13px;height:13px}
+:root .goal-line .goal-delete:not(:hover) svg{color:currentColor}
+.goal-line .goal-delete:hover{color:var(--red)}
+.goal-bar.complete .goal-label strong{color:var(--green)}
+.goal-rounds{position:relative;flex:none;min-width:27px;height:26px;padding-inline:2px;color:var(--chat-muted);border-radius:6px}
+.goal-rounds span{
+  display:inline-grid;place-items:center;min-width:19px;height:19px;border-radius:12px;border:1px solid color-mix(in srgb,currentColor 56%,transparent);
+  font-size:10px;line-height:1;font-weight:550;font-variant-numeric:tabular-nums
+}
+.goal-rounds .large{padding-inline:4px}
+.goal-rounds.unlimited::before{
+  content:"";width:12px;height:12px;border-radius:50%;border:1.5px solid currentColor;
+  border-right-color:transparent;transform:rotate(35deg)
+}
+.goal-rounds.unlimited svg{position:absolute;bottom:3px;right:3px;width:12px;height:12px;stroke-width:2.4;background:#f6f6f6;border-radius:5px}
+:root[data-theme=dark] .goal-rounds.unlimited svg{background:#2a2b2e}
+.goal-note{padding:0 4px 6px 21px;font-size:12px}
+.goal-turn.user-reply{align-items:center;flex-direction:row;gap:6px;padding:0 0 13px;font-size:12px;color:var(--dim)}
+.goal-turn::after{content:"";flex:1;height:1px;background:var(--line)}
+.asked-question{margin-top:8px;font-size:13px;color:var(--sub)}
+dialog.prism-dialog.goal-editor{
+  width:min(672px,calc(100vw - 36px));border-radius:10px;--shell:#f9f9f9;--save:#476e5b;
+  background:var(--shell);box-shadow:0 15px 40px #18181817,0 2px 10px #18181816;
+  font:13px/1.6 var(--chat-font);color:var(--chat-text)
+}
+:root[data-theme=dark] .prism-dialog.goal-editor{--shell:#2c2c2c;--save:#3e795b}
+dialog.goal-editor::backdrop{background:rgb(25 25 25 / 11%);backdrop-filter:blur(13px)}
+.goal-editor .dialog-surface{height:min(356px,calc(100dvh - 40px));padding:0 6px;gap:0}
+.goal-editor header{padding:12px 10px 7px;min-height:58px}
+.goal-editor h2{font-size:13.5px;font-weight:550}
+.goal-editor header p{color:var(--chat-muted);font-size:12px}
+.goal-editor .dialog-x{margin-right:-9px;color:var(--chat-text)}
+.goal-editor textarea{
+  width:100%;flex:1;min-height:68px;max-height:none;margin:0;padding:14px 10px;line-height:1.65;resize:none;background:var(--canvas);color:inherit;
+  border:1px solid transparent;border-radius:7px;overflow:auto;user-select:text
+}
+.goal-editor textarea:focus{border-color:var(--line)}
+.goal-refs{padding:5px 10px 0;font-size:12px;color:var(--sub);overflow-wrap:anywhere;max-height:52px;overflow:auto}
+.goal-editor footer{padding:10px 0 10px;margin:0}
+.goal-editor footer button{font-size:12.5px;min-height:28px;padding:4px 12px}
+.goal-editor footer .dialog-cancel{background:color-mix(in srgb,var(--text) 5%,var(--shell));color:inherit}
+.goal-editor footer .dialog-accept,.goal-editor footer .dialog-accept:not(:disabled):hover{background:var(--save);color:white}
+.question-card{padding:13px 16px 14px;max-height:min(49dvh,390px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.question-header,.question-answer{display:flex;align-items:center;gap:8px}
+.question-header{color:var(--chat-muted);font-size:12px;min-height:22px}
+.question-header svg,.question-answer svg{width:14px;height:14px}
+.question-header .glyph{width:23px;height:23px;margin-right:-3px;color:inherit}
+.question-header .glyph svg{width:13px;height:13px}
+.question-mode{border:1px solid var(--border);border-radius:5px;padding:0 5px;line-height:17px;font-size:11px}
+.question-options button svg{color:var(--dim);width:16px;height:16px;flex:none}
+.question-options button[aria-pressed=true] svg{color:var(--text)}
+.question-prompt{display:block;margin:12px 6px 10px;font-weight:550;white-space:pre-wrap;user-select:text}
+.question-options,.decisions{display:grid;gap:2px}
+.question-options button,.decisions button{
+  min-height:34px;width:100%;text-align:left;padding:6px 6px 6px 0;gap:8px;
+  border-radius:7px;overflow-wrap:anywhere;white-space:pre-wrap;font-weight:500
+}
+.choice-number{
+  display:inline-grid;place-items:center;flex:none;align-self:flex-start;width:20px;height:20px;
+  border:1px solid var(--border);background:var(--soft);color:var(--sub);border-radius:4px;
+  font:12px/1 var(--chat-font);font-variant-numeric:tabular-nums
+}
+.question-options button[aria-pressed=true],.decisions button.highlight{background:var(--soft)}
+.question-options button[aria-pressed=true] .choice-number{background:var(--ink);color:var(--paper);border-color:transparent}
+.question-options button:focus-visible,.decisions button:focus-visible{box-shadow:0 0 0 1px var(--blue)}
+.decisions svg{width:14px;height:14px;color:var(--dim)}
+.question-answer{margin-top:8px;gap:7px}
+.question-answer>svg{width:18px;color:var(--chat-muted)}
+.question-answer textarea{
+  flex:1;min-width:0;margin:0;padding:3px 2px;min-height:26px;max-height:84px;
+  font:13px/20px var(--chat-font);color:var(--chat-text)
+}
+.question-answer textarea:focus-visible{box-shadow:none}
+.question-answer .glyph{color:inherit}
+.question-answer .question-send,.question-answer .question-skip{flex:none;padding:4px 9px;min-height:28px;border-radius:16px;line-height:18px;font-size:12.5px}
+.question-answer .question-send{background:var(--ink);color:var(--paper);font-weight:550}
+.question-answer .question-skip{background:var(--soft);border:1px solid var(--border)}
+.question-answer :is(.question-send,.question-skip):hover:not(:disabled){filter:brightness(.9)}
+.permission .query{margin:5px 0;padding:5px 8px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:80px;overflow:auto;user-select:text;font-size:12px;border-radius:7px}
+.permission small{display:block;font-size:12px;color:var(--sub)}
+.decisions{margin-top:8px}
+.composer-wrap:has(.question-card) .queue{max-height:10dvh}
+.composer-wrap:has(.question-card) .draft-files{max-height:8dvh;overflow:auto}
+:root[data-theme=dark] .question-card{background:#2c2c2c;border-color:#414141;color:#f5f5f5;box-shadow:none}
+:root[data-theme=dark] .question-card :is(.choice-number,.question-skip){background:#353535;border-color:#484848;color:#c2c2c2}
+:root[data-theme=dark] .question-card button[aria-pressed=true] .choice-number{background:#eee;color:#222}
+:root[data-theme=dark] .question-card :is(button[aria-pressed=true],button.highlight){background:#373737}
+:root[data-theme=dark] .question-header{color:#aaa}
+:root[data-theme=dark] .question-answer .question-send:disabled{opacity:1;color:#303030;background:#858585}
+:root[data-theme=dark] .question-answer textarea::placeholder{color:#868686}
+@media(max-height:650px){
+  .question-card{padding:7px 10px 9px;max-height:40dvh}
+  .question-prompt{margin:5px 3px}
+  .permission .query{max-height:32px;margin-block:4px;padding:4px 8px}
+  .decisions,.question-answer{margin-top:4px}
+  .question-options button,.decisions button{min-height:26px;padding-block:3px}
+  .question-card+.composer textarea{max-height:52px}
+  .composer-wrap:has(.question-card) .goal-note{display:none}
+}
+@container(max-width:460px){
+  .goal-line{gap:2px}
+  .goal-line .glyph{width:23px}\n  .goal-label{gap:5px}
+  .question-card{padding-inline:11px}
+  .question-answer{gap:4px}
+}
+
+/* Keep the draft editable while the question has its own independent response. */
+.workspace .composer.answering{
+  display:flex;gap:3px;align-items:center;min-height:44px;border-radius:22px;
+  background:var(--soft);padding:6px 8px;box-shadow:none
+}
+:root[data-theme=dark] .workspace .composer.answering{background:#333;border-color:#3e3e3e}
+.answering .controls{display:contents}
+.answering .controls>.grow,.answering :is(.access,.pick) :is(span,small,.choice-arrow){display:none}
+.answering .controls button{border:0;border-radius:50%;padding:0;width:27px;height:28px;min-width:27px;flex:none}
+.answering .controls .glyph:first-child{order:-1;margin:0}
+.answering .controls .dictate svg{width:15px;height:15px}
+.answering .controls .send{width:28px;min-width:28px}
+.answering .controls .send span{display:none}
+.answering .controls .access,.answering .controls .dictate{color:var(--text)}
+.answering .controls .pick .model-logo{width:15px;height:15px}
+.answering textarea{
+  flex:1;min-width:0;min-height:23px;max-height:72px;margin:0;padding:1px 2px;
+  font-size:13px;line-height:21px
+}
+@media(min-height:651px){
+  .question-card:not(.permission){padding-top:15px}
+  .question-options button{min-height:36px}
+  .question-answer{margin-top:9px}
+}

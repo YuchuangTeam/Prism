@@ -1,4 +1,4 @@
-import {Box} from "lucide-react"
+import {featureIcons} from "./Icons"
 import deepseek from "@lobehub/icons-static-svg/icons/deepseek-color.svg"
 import qwen from "@lobehub/icons-static-svg/icons/qwen-color.svg"
 import muse from "@lobehub/icons-static-svg/icons/muse-color.svg"
@@ -38,5 +38,5 @@ export function ModelIcon({name,id=""}:{name?:string,id?:string}){
     const brand=brands.find(([pattern])=>parts.some(part=>pattern.test(part))||pattern.test(value))
     if(brand)return <img className="model-logo" data-brand={brand[1]} src={brand[2]} draggable={false} alt=""/>
   }
-  return <Box className="model-logo" aria-hidden="true"/>
+  return <featureIcons.models className="model-logo" aria-hidden="true"/>
 }

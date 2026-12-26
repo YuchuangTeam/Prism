@@ -1,45 +1,41 @@
+import {Integrations} from "./ToolSettings"
+import {featureIcons} from "./Icons"
 import {tr} from "./i18n"
 import {ModelIcon} from "./ModelIcon"
 import {ServiceKeys} from "./ServiceKeys"
-import {Engines} from "./Engines"
+import {Engines,UpdateVersion,canUpdate} from "./Engines"
 import {useState,useMemo,type Ref} from "react"
-import {ArrowUpRight,Check,Globe,BookOpen,Calculator,Clock3,ShieldCheck,RotateCcw,RefreshCw,X,LoaderCircle,Box,Copy,Network,Server,FolderOpen,Download,ChevronRight,Cpu,KeyRound,CircleCheck,Unplug,Trash2} from "lucide-react"
+import {ArrowUpRight,Check,BookOpen,ShieldCheck,RotateCcw,RefreshCw,X,LoaderCircle,Box,Copy,Network,FolderOpen,Download,ChevronRight,Cpu,KeyRound,CircleCheck,Unplug,Trash2} from "lucide-react"
 import {SearchField} from "./SearchField"
-import {rpc,names,rules,providers,contextSize,type Model,type Status,type Config} from "./bridge"
+import {rpc,type AccessMode,providers,contextSize,type Model,type Status,type Config,type ComponentUpdate} from "./bridge"
 import {catalogGroups,compareModelNames,hint} from "./catalog"
 import {diskSize} from "./download"
-import {Choice} from "./Choice"
-import {ask,reportError} from "./Dialog"
+import {accessModes} from "./ComposerMenus"
+import {ask} from "./Dialog"
+import {WebLink} from "./WebLink"
 import {Group,Field,Switch,type Panel} from "./Preferences"
 
 type Props = {cfg:Config,chatId:string,update:(s:Config)=>void,open:(p:Panel)=>void,notify:(s:string)=>void,busy:boolean}
 type RuntimeProps={status?:Status,act:(method:string,params?:unknown)=>void,busy:boolean}
-const glyphs:Record<string,typeof Globe>={web_fetch:BookOpen,calculate:Calculator,get_current_time:Clock3}
-export function ToolsPanel({cfg,chatId,update,notify}:Props){
-  const why:Record<string,string>={web_fetch:tr("访问模型指定的公开 HTTPS 网址，不携带浏览器登录信息。"),calculate:tr("在本机计算数学表达式。"),get_current_time:tr("读取系统日期、时间和时区。")}
-  const [global,setGlobal]=useState(false)
-  const id=global?"":chatId, overrides=cfg.overrides[id]||{},access=cfg.access[chatId]||"full"
-  const change=async(method:string,p:object)=>{
-    try{update(await rpc<Config>(method,p))}
-    catch(e){notify((e as Error).message)}
-  }
-  const scope=<div className="segments"><button className={!global?"on":""} onClick={()=>setGlobal(false)}>{tr("本次对话")}</button><button className={global?"on":""} onClick={()=>setGlobal(true)}>{tr("默认权限")}</button></div>
+export function ToolsPanel({cfg,update,notify,setAccess,disabled}:Props&{
+  setAccess:(mode:AccessMode)=>void,disabled:boolean
+}){
   return <>
-    <Group title={tr("工具权限")} action={scope}>
-      {Object.entries(glyphs).map(([k,Icon])=>{
-        const locked=!global&&cfg.rules[k]==="deny"
-        const inherited=!locked&&(access==="ask"||access==="auto"&&k==="web_fetch")?"ask":cfg.rules[k]
-        const mode=global?cfg.rules[k]:locked?"inherit":overrides[k]||"inherit"
-        return <Field key={k} icon={Icon} label={names[k]} info={locked?tr("已在默认权限中禁用。"):why[k]}>
-          <Choice title={names[k]+tr("权限")} value={mode} disabled={locked} set={mode=>change("rule",{id,tool:k,mode})}
-            options={global?rules:{inherit:tr("默认 ·")+" "+rules[inherited],...rules}}/>
-        </Field>
-      })}
+    <Group title={tr("默认权限")}>
+      <div role="radiogroup" aria-label={tr("工具权限")}>
+        {accessModes().map(({key,label,icon:Icon,description})=>
+          <label key={key} className="pref-field access-mode">
+            <span className="pref-icon"><Icon/></span>
+            <span className="grow"><span className="field-name">{label}</span><small>{description}</small></span>
+            <input type="radio" name="tool-access" aria-label={label} checked={cfg.defaultAccess===key} disabled={disabled} onChange={()=>setAccess(key)}/>
+          </label>)}
+      </div>
     </Group>
-    <p className="pref-hint">{global?tr("默认权限适用于所有对话。禁用的工具无法单独放行。"):access==="ask"?tr("每次询问模式下，即使已授权，调用工具前也会再次确认。"):access==="auto"?tr("自动审批模式下，读取未授权的网站前会先询问。"):tr("完全访问模式下，仍遵守单独设置的询问和禁用规则。")}</p>
+    <p className="pref-hint">{tr("此设置仅用于新对话。已有对话可在输入框左下角切换权限，立即生效。使用自定义模型时，工具结果会发送给该模型服务。")}</p>
+    <Integrations/>
     <Group title={tr("已信任的网站")}>
-      {Object.keys(cfg.siteRules).length?Object.keys(cfg.siteRules).map(host=><Field key={host} icon={ShieldCheck} label={host} info={tr("允许读取此网站的网页。")}>
-        <button className="plain" onClick={()=>change("forget",{host})}>{tr("撤销")}</button></Field>):
+      {Object.values(cfg.siteRules).includes("allow")?Object.keys(cfg.siteRules).filter(host=>cfg.siteRules[host]==="allow").map(host=><Field key={host} icon={ShieldCheck} label={host} info={tr("允许读取此网站的网页。")}>
+        <button className="plain" onClick={()=>rpc<Config>("forget",{host}).then(update).catch(e=>notify(e.message))}>{tr("撤销")}</button></Field>):
         <p className="pref-empty">{tr("暂无已信任的网站。读取网页时，可在授权卡片中选择始终允许。")}</p>}
     </Group>
   </>
@@ -50,7 +46,7 @@ export {ModelsPanel} from "./LocalModels"
 export function Sources({steps}:{steps:import("./bridge").Step[]}){
   return <>{steps.flatMap(s=>s.hits||[]).map((h,index)=>
     <article className="source" key={index}>
-      <button onClick={()=>rpc("link",{url:h.url}).catch(reportError)}>{index+1}. {h.title||h.url}<ArrowUpRight/></button>
+      <WebLink className="source-title" url={h.url}>{index+1}. {h.title||h.url}<ArrowUpRight/></WebLink>
       <small>{h.url}</small><p>{h.snippet}</p>
     </article>)}</>
 }
@@ -83,9 +79,9 @@ export function Service({cfg,update,notify,busy,refresh,status}:Props&{refresh:(
         className={protocol===name?"on":""} onClick={()=>setProtocol(name)}>{name}</button>)}
     </div>}>
       {status?.service.error&&<p className="error">{status.service.error}</p>}
-      {urls.map(url=>anthropic?url.replace(/\/v1$/,""):url).map((url,i)=><Field key={url} icon={Server} label={i?tr("局域网地址"):tr("本机地址")} info={url}>
+      {urls.map(url=>anthropic?url.replace(/\/v1$/,""):url).map((url,i)=><Field key={url} icon={featureIcons.service} label={i?tr("局域网地址"):tr("本机地址")} info={url}>
         <button className="plain" onClick={()=>copy(url)}><Copy/>{tr("复制地址")}</button></Field>)}
-      {(modelIds.length?modelIds:[""]).map(id=><Field key={id} icon={Box} label={tr("模型 ID")}
+      {(modelIds.length?modelIds:[""]).map(id=><Field key={id} icon={featureIcons.models} label={tr("模型 ID")}
         info={id?<span className="api-model-id">{id}</span>:tr("加载模型后即可复制模型 ID。")}>
         <button className="plain" disabled={!id} onClick={()=>copy(id)}><Copy/>{tr("复制模型 ID")}</button>
       </Field>)}
@@ -120,7 +116,7 @@ export function SearchServices({cfg,update,notify,busy}:Props){
   const configured=keyed.filter(id=>cfg.keys.includes(id))
   return <>
     <Group title={tr("搜索服务")}>
-      <Field icon={Globe} label={tr("自动搜索")} info={<>{tr("模型按需联网，每次最多返回")} {limit} {tr("条结果。选择「每次询问」后，搜索前会先确认。")}</>}><span className="automatic"><CircleCheck/>{tr("自动")}</span></Field>
+      <Field icon={featureIcons.network} label={tr("自动搜索")} info={<>{tr("模型按需联网，每次最多返回")} {limit} {tr("条结果。选择「每次询问」后，搜索前会先确认。")}</>}><span className="automatic"><CircleCheck/>{tr("自动")}</span></Field>
       <Field icon={RefreshCw} label={tr("优先使用免密钥服务")} info={<>{tr("首次随机选择，同一对话优先沿用。遇到限流时，所有对话都会跳过该服务，等待期结束后恢复可用。出错或无结果时自动切换。")}
         <span className="search-sources">{keyless.map(id=><span key={id}>{providers[id]}</span>)}</span></>}/>
       <Field icon={KeyRound} label={tr("备用接口")} info={configured.length?configured.map(id=>providers[id]).join(" → ")+tr("。免密钥服务均未返回结果时才会使用，可能产生费用。"):tr("未配置密钥，自动跳过。")}><small>{configured.length?tr("已配置 {0} 项",configured.length):tr("可选")}</small></Field>
@@ -219,40 +215,55 @@ export function Catalog({status,act,busy,pending}:RuntimeProps&{pending:string})
     </Group>
   </>
 }
-type Update={id:string,state:string,installed:string,offered:string,size:number}
-export function Updates({status,act,busy,checkRef,visible}:RuntimeProps&{checkRef:Ref<HTMLButtonElement>,visible:boolean}){
-  const [report,setReport]=useState<Update[]>(), [error,setError]=useState(""),[checking,setChecking]=useState(false)
+export function Updates({status,act,busy,checkRef,visible,pending,restart}:RuntimeProps&{
+  checkRef:Ref<HTMLButtonElement>,visible:boolean,pending:boolean,restart:()=>void
+}){
+  const job=status?.jobs.find(j=>j.kind==="update")
+  const [report,setReport]=useState<{rows:ComponentUpdate[],previous?:string}>({rows:[],previous:job?.state==="running"?undefined:job?.id})
+  const [error,setError]=useState(""),[checking,setChecking]=useState(false)
   const [refresh,reload]=useState(0)
   const jobs=status?.jobs.filter(j=>j.kind==="install"||j.kind==="update").map(j=>j.id+j.state).join()
+  const clear=()=>setReport({rows:[],previous:job?.id})
   const check=async()=>{
-    setError("");setChecking(true);setReport(undefined);reload(n=>n+1)
-    try{setReport(await rpc<Update[]>("updates"))}catch(e){setError((e as Error).message)}
+    setError("");setChecking(true);clear();reload(n=>n+1)
+    try{setReport({rows:await rpc<ComponentUpdate[]>("updates"),previous:job?.id})}catch(e){setError((e as Error).message)}
     finally{setChecking(false)}
   }
-  const available=report?.some(t=>["install","available","failed-before"].includes(t.state))
+  // Completed jobs stay in status. Only let a newer job supersede a fresh check.
+  const updating=pending||job?.state==="running"
+  const updates=job?.updates&&job.id!==report.previous?job.updates:report.rows
+  const rows=updating?updates.map(row=>canUpdate(row)&&!row.phase?{...row,phase:"queued"}:row):updates
+  const available=rows.filter(canUpdate)
+  const control=rows.find(row=>row.id==="control"),engine=rows.find(row=>row.id==="engine")
+  const loaded=!!status?.instances.length
+  const install=async()=>{
+    if(await ask({
+      title:tr("安装更新"),description:tr("将从官方签名源下载并安装以下组件。"),
+      details:available.map(t=>[
+        t.id==="control"?tr("控制组件"):t.id==="engine"?tr("通用引擎"):t.title||t.id,
+        (t.installed||tr("未安装"))+" → "+(t.offered||tr("最新版本"))+(t.size?" · "+(t.size/1048576).toFixed(1)+" MB":"")
+      ]),confirm:tr("安装更新")
+    }))act("update")
+  }
   return <>
-    <Group title={tr("推理组件")} action={<button ref={checkRef} title={tr("检查更新 (Ctrl+R)")} className="plain" disabled={busy||checking} onClick={check}>{checking?<LoaderCircle className="spin"/>:<RefreshCw/>}{checking?tr("检查中…"):tr("检查更新")}</button>}>
-      <Field icon={Cpu} label={tr("控制组件")} info="Strata Control">{status?.control||"—"}</Field>
-      <Field icon={Box} label={tr("通用引擎")} info={tr("管理本机模型的加载与推理。")}>{status?.engine||tr("未安装")}</Field>
+    <Group title={tr("推理组件")} action={<div className="update-actions">
+      <button ref={checkRef} title={tr("检查更新 (Ctrl+R)")} className="plain" disabled={busy||checking} onClick={check}>{checking?<LoaderCircle className="spin"/>:<RefreshCw/>}{checking?tr("检查中…"):tr("检查更新")}</button>
+      {updating?<button className="apply" disabled><LoaderCircle className="spin"/>{tr("更新中…")}</button>:
+        available.length>0&&<button className="apply" disabled={busy||loaded} onClick={install}><Download/>{tr("安装更新")}</button>}
+    </div>}>
+      <Field icon={Cpu} label={tr("控制组件")} info="Strata Control">
+        <UpdateVersion version={status?status.control||control?.installed||tr("版本未知"):tr("正在读取…")} row={control} restart={status?.controlRestart}/>
+        {status?.controlRestart&&<button className="plain" disabled={busy||checking} onClick={restart}><RotateCcw/>{tr("重启 Prism")}</button>}
+      </Field>
+      <Field icon={Box} label={tr("通用引擎")} info={tr("管理本机模型的加载与推理。")}>
+        <UpdateVersion version={status?status.engine||engine?.installed||(status.error?tr("版本未知"):tr("未安装")):tr("正在读取…")} row={engine}/>
+      </Field>
     </Group>
-    <p className="pref-hint">{tr("通过官方签名源检查控制组件、通用引擎及已安装的专用引擎。更新后重启 Prism 生效。")}</p>
+    <p className="pref-hint">{loaded&&available.length>0&&<span className="red">{tr("请先卸载运行中的模型。")} </span>}
+      {tr("通过官方签名源检查控制组件、通用引擎及已安装的专用引擎。控制组件更新后需重启 Prism。")}
+      {tr("更新生效后，模型默认值会自动同步，手动设置会保留。")}</p>
     {error&&<p className="error">{error}</p>}
-    {report&&<Group title={tr("检查结果")}>
-      {report.map(t=><Field icon={Cpu} key={t.id} label={t.id==="control"?tr("控制组件"):t.id==="engine"?tr("通用引擎"):t.id}
-        info={(t.installed||tr("未安装"))+(t.offered&&t.offered!==t.installed?" → "+t.offered:"")}>
-        <small>{({current:tr("最新"),available:tr("有更新"),install:tr("可安装"),skipped:tr("已跳过"),"not-used":tr("未使用"),"not-in-feed":tr("无可用更新")} as Record<string,string>)[t.state]||t.state}</small></Field>)}
-      {available&&<div className="pref-actions"><button className="apply" disabled={busy||!!status?.instances.length} onClick={async()=>{
-        if(await ask({
-          title:tr("安装更新"),description:tr("将从官方签名源下载并安装以下组件。安装完成后请退出并重新启动 Prism。"),
-          details:report.filter(t=>["install","available","failed-before"].includes(t.state)).map(t=>[
-            t.id==="control"?tr("控制组件"):t.id==="engine"?tr("通用引擎"):t.id,
-            (t.installed||tr("未安装"))+" → "+(t.offered||tr("最新版本"))+(t.size?" · "+(t.size/1048576).toFixed(1)+" MB":"")
-          ]),confirm:tr("安装更新")
-        })){act("update");setReport(undefined)}
-      }}>{tr("安装更新")}</button>
-        {!!status?.instances.length&&<small>{tr("请先卸载运行中的模型。")}</small>}</div>}
-    </Group>}
-    {visible&&<Engines refresh={refresh+"-"+jobs} loaded={!!status?.instances.length} busy={busy||checking}
-      act={async(method,p)=>{setReport(undefined);await act(method,p)}}/>}
+    {visible&&<Engines refresh={refresh+"-"+jobs} loaded={loaded} busy={busy||checking} updates={rows}
+      act={async(method,p)=>{clear();await act(method,p)}}/>}
   </>
 }

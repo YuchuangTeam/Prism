@@ -1,6 +1,7 @@
+import {featureIcons} from "./Icons"
 import {tr} from "./i18n"
 import {useState} from "react"
-import {Brain,ChevronRight,Eye,Plus} from "lucide-react"
+import {ChevronRight,Eye,Plus} from "lucide-react"
 import {Choice} from "./Choice"
 import {ModelIcon} from "./ModelIcon"
 import {contextSize,efforts,type RemoteModel} from "./bridge"
@@ -99,7 +100,7 @@ export function ModelCapabilities({row:m,patch,index,issue,protocol}:{
       <Windows row={m} patch={patch}/>
       <div>{tr("能力")}<div className="capability-options">
         <button type="button" aria-pressed={m.vision} onClick={()=>patch({vision:!m.vision})}><Eye/>{tr("视觉")}</button>
-        <button type="button" aria-pressed={thinking} onClick={()=>patch({mode:thinking?"default":"effort",efforts:[]})}><Brain/>{tr("思考模式")}</button>
+        <button type="button" aria-pressed={thinking} onClick={()=>patch({mode:thinking?"default":"effort",efforts:[]})}><featureIcons.reasoning/>{tr("思考模式")}</button>
       </div></div>
       {thinking&&protocol==="chat"&&<div>{tr("思考方式")}<Choice title={tr("思考方式")} value={m.mode} options={modes}
         set={v=>patch({mode:v as Draft["mode"],efforts:[]})}/></div>}

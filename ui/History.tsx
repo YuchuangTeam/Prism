@@ -1,12 +1,12 @@
 import {tr} from "./i18n"
-import {useState} from "react"
-import {Archive,ArchiveRestore,ChevronDown,ChevronRight,Ellipsis,FolderOpen,Pin,Plus} from "lucide-react"
+import {Ellipsis,FolderOpen,Pin,Plus} from "lucide-react"
 import {chatRow,useHistoryMenu,type MenuProps} from "./HistoryMenu"
 import {WorkspaceToolbar,useWorkspaces} from "./WorkspaceList"
 import {WorkspaceIcon} from "./WorkspaceFields"
+import {ActivityDots} from "./Icons"
 import "./history.css"
 
-type Props=MenuProps&{query:string,busy:boolean,waiting:boolean,select:(id:string)=>void,createWorkspace:()=>Promise<string|undefined>}
+type Props=MenuProps&{query:string,busy:boolean,waiting?:string,unread:ReadonlySet<string>,select:(id:string)=>void,createWorkspace:()=>Promise<string|undefined>}
 
 export function ChatTitle(props:MenuProps){
   const {cfg,chat,entries}=props
@@ -14,7 +14,7 @@ export function ChatTitle(props:MenuProps){
   const project=cfg.projects[chat.projectId||""]
   const entry=entries.find(e=>e.id===chat.id)
   const row=entry&&chatRow(entry,cfg)
-  const title=row?.name||(chat.messages.length?chat.title:tr("新对话"))
+  const title=row?.name||(chat.messages.length||chat.goal?chat.title:tr("新对话"))
   const workspace=project?.name||tr("不指定工作区")
   return <>
     <div className="chat-title" onContextMenu={e=>row&&open(e,row,"start")}>
@@ -31,29 +31,29 @@ export function ChatTitle(props:MenuProps){
 
 export function History(props:Props){
   const {cfg,entries,chat,query,busy,locked,waiting,create,select}=props
-  const [archive,archiveView]=useState(false)
   const filter=query.toLowerCase()
-  const {projects,workspaces,collapsed,collapse,toolbar,controls,destination}=useWorkspaces(cfg,entries,filter)
-  function reveal(id:string){collapse(id,false);archiveView(false)}
-  const {menu,open,act,more,popup}=useHistoryMenu(props,reveal)
+  const {workspaces,collapsed,collapse,toolbar,controls,destination}=useWorkspaces(cfg,entries,filter)
+  function reveal(id:string){collapse(id,false)}
+  const {menu,open,more,popup}=useHistoryMenu(props,reveal)
   const chats=entries.map(e=>chatRow(e,cfg)).filter(c=>!cfg.projects[c.projectId||""]?.archived)
   const matches=(row:{name:string})=>row.name.toLowerCase().includes(filter)
-  const archived=projects.filter(p=>p.archived).length+chats.filter(c=>c.archived).length
   const visible=chats.filter(c=>!c.archived)
   const pinned=visible.filter(c=>c.pinned&&matches(c))
   const recent=visible.filter(c=>!c.pinned&&!cfg.projects[c.projectId||""]&&matches(c))
   function conversation(row:typeof chats[number]){
     const active=chat.id===row.id
+    const pending=active&&waiting
+    const running=active&&busy&&!pending
+    const status=pending||(running?tr("生成中"):props.unread.has(row.id)?tr("有未读回复"):undefined)
     return <div key={row.id} className={"row conversation"+(active?" current":"")+(row.id===menu?.id?" menu-open":"")} onContextMenu={e=>open(e,row)}>
-      <button title={row.name} onClick={()=>row.archived?act("restore",row):select(row.id)} disabled={locked}>
+      <button title={row.name} aria-description={status} aria-busy={running} onClick={()=>select(row.id)} disabled={locked}>
         <span>{row.name}</span>
-        {active&&busy&&<span className={"dot "+(waiting?"waiting":"online")}/>}
+        {running?<ActivityDots/>:status&&<span className={"dot "+(pending?"waiting":"unread")} aria-hidden="true" title={status}/>}
       </button>
-      {row.archived&&<button className="glyph" aria-label={tr("恢复对话")} title={tr("恢复对话")} onClick={()=>act("restore",row)}><ArchiveRestore/></button>}
       {more(row)}
     </div>
   }
-  function workspace(row:typeof projects[number]){
+  function workspace(row:typeof workspaces[number]){
     const children=visible.filter(c=>!c.pinned&&c.projectId===row.id&&(!filter||matches(row)||matches(c)))
     if(filter&&!matches(row)&&!children.length)return null
     const hide=collapsed.includes(row.id)
@@ -83,16 +83,6 @@ export function History(props:Props){
       <div className="side-label">{tr("最近对话")}</div>
       {recent.map(conversation)}
       {!recent.length&&<small>{filter?tr("没有匹配的最近对话"):tr("暂无最近对话")}</small>}
-      {archived>0&&<>
-        <button className="archive-toggle" aria-expanded={archive} onClick={()=>archiveView(!archive)}><Archive/>{tr("已归档")}<span>{archived}</span>{archive?<ChevronDown/>:<ChevronRight/>}</button>
-        {archive&&<>
-          {projects.filter(p=>p.archived&&matches(p)).map(p=><div className="row archived-project" key={p.id}>
-            <button title={p.name} onClick={()=>act("restore",p)}><WorkspaceIcon details={p.details} closed/><span>{p.name}</span></button>
-            <button className="glyph" title={tr("恢复工作区")} aria-label={tr("恢复工作区")} onClick={()=>act("restore",p)}><ArchiveRestore/></button>
-          </div>)}
-          {chats.filter(c=>c.archived&&matches(c)).map(conversation)}
-        </>}
-      </>}
     </div>
     {popup}
   </>

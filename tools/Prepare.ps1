@@ -51,6 +51,11 @@ $target = Join-Path $stage 'runtime'
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Copy-Item -Path (Join-Path $root 'runtime\*') -Destination $work -Recurse -Force
+    $libraries = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'libraries.json') -Raw | ConvertFrom-Json
+    foreach ($wheel in $libraries) {
+        $archive = Get-VerifiedDependency $wheel
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, (Join-Path $work 'libraries'))
+    }
     $control = Join-Path $work 'control'
     $controlPrefix = [IO.Path]::GetFullPath($control) + [IO.Path]::DirectorySeparatorChar
     New-Item -ItemType Directory -Path $control | Out-Null

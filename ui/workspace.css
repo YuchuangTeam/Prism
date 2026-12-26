@@ -48,6 +48,12 @@
 .digest-model strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:550}
 .digest-model small{display:block;margin-top:2px;font-size:11.5px}
 .digest section{margin-top:21px}
+.running-service{position:relative}
+.digest .running-service summary{padding-right:68px}
+.running-service>button{position:absolute;top:3px;right:0;padding:4px 6px;gap:4px;color:var(--sub);border-radius:6px;font-size:12px}
+.running-service>button:is(:hover,:focus-visible){background:var(--soft);color:var(--red)}
+.running-service>button svg{width:11px;height:11px;fill:currentColor}
+.running-service pre{margin:2px 0 6px;border-radius:6px;padding:7px;max-height:144px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11.5px;background:var(--soft);user-select:text}
 .digest h3{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--dim);margin:0 0 6px}
 .digest h3 span{font-size:11px;line-height:17px;padding:0 5px;background:var(--soft);border-radius:5px}
 .digest-line,.digest-site,.digest details summary{display:flex;align-items:center;gap:8px;font-size:12px;line-height:18px;width:100%;padding-block:6px;min-height:30px;text-align:left}

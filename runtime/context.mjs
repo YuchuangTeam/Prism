@@ -10,11 +10,19 @@ const menus={
   'hy4-flash':[8,16,32,64,128]
 };
 const valid=n=>Number.isSafeInteger(n)&&n>0;
+export function modelDefaults(catalog,entry){
+  if(entry.custom||!entry.ready)return;
+  for(const family of catalog?.families||[]){
+    const size=family.sizes.find(v=>v.id===entry.model);
+    if(size)return size.prismDefaults;
+  }
+}
+
 export function contextOptions(catalog,entry){
   const id=entry.custom?entry.base_model:entry.model;
   const family=catalog?.families?.find(f=>entry.custom?f.family===entry.base_family:f.sizes.some(v=>v.id===id));
   const version=family?.sizes.find(v=>v.id===id||v.model===id);
-  const sizes=version?.contexts||family?.contexts;
+  const sizes=version?.contexts||family?.contexts||modelDefaults(catalog,entry)?.contexts;
   const menu=menus[family?.family];
   // Flash-Next's experimental >256K presets require new RoPE settings from Setup.
   const fallback=(catalog?.contexts||[]).filter(n=>n<=262144);
@@ -23,6 +31,11 @@ export function contextOptions(catalog,entry){
   if(family?.family==='qwen4-35b-a3b'&&!sizes?.length&&/^UD-/i.test(version?.model||''))choices.add(1048576);
   if(valid(entry.context))choices.add(entry.context);
   return [...choices].sort((a,b)=>a-b);
+}
+
+export function loadContext(catalog,entry){
+  const suggested=modelDefaults(catalog,entry)?.context;
+  return !entry.contextChosen&&valid(suggested)&&contextOptions(catalog,entry).includes(suggested)?suggested:entry.context;
 }
 
 const flags=new Set(['--ctx','--max-context','--max-ctx']);
@@ -38,11 +51,16 @@ export async function loadModel(native,id,context,options={}){
   const state=native.state();
   const entry=state.installed?.models?.find(m=>m.model===id&&m.ready);
   if(!entry)throw Error('模型不可用。');
+  const suggested=loadContext(state.catalog,entry);
+  context??=suggested;
   if(context==null||context===entry.context)return native.operation('load',{model:id,...options});
   if(!contextOptions(state.catalog,entry).includes(context))throw Error('该版本不支持此上下文长度，请刷新模型后重试。');
   // Control loads from its saved arguments. A "context" property alone only informs Setup.
   const {args}=native.settings(id).values;
   const next=withContext(args,context);
+  // Keep a recommendation on the launch copy so a later Control can change
+  // it again. Only a person's explicit selection should set ui_context_chosen.
+  if(context===suggested)return native.operation('load',{model:id,context,...options,values:{...options.values,args:next}});
   native.save(id,{values:{args:next}});
   try{
     await native.refresh(true);

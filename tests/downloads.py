@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from urllib.error import HTTPError
 from types import SimpleNamespace
+from unittest.mock import patch
 
 app = Path(__file__).resolve().parents[1]
 control = app / "stage/runtime/control"
@@ -30,6 +31,55 @@ policy.use_sources(setup)
 
 
 class Downloads(unittest.TestCase):
+    def test_glimmer_fetches_only_one_pinned_draft_and_reuses_it(self):
+        family = setup.glimmer_family
+        name = family.DFLASH_FILE
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, STRATA_INSTALL_DIR=root), redirect_stdout(io.StringIO()):
+            folder = Path(root) / "models with spaces"
+            folder.mkdir()
+            model = folder / "model.gguf"
+            model.write_bytes(b"unchanged")
+            args = ["--model", str(model)]
+            cfg = dict(arch="muse-glimmer", args=args, args_written=args, drafting="off")
+            recipe = Path(root) / "strata-test.json"
+            recipe.write_text(json.dumps(cfg), encoding="utf8")
+            def respond(req, *args, **kwargs):
+                self.assertTrue(req.full_url.endswith("/" + name))
+                result = io.BytesIO(data)
+                result.status = 200
+                result.headers = {"Content-Length":str(len(data))}
+                return result
+            with patch.object(setup, "_urlopen", respond), patch.object(setup, "_open_net", respond), \
+                    patch.object(setup, "file_pin", return_value=pin), \
+                    patch.object(family, "pin_of", return_value=pin), patch.object(family, "size_of", return_value=len(data)), \
+                    patch.object(setup, "glimmer_fetch", wraps=setup.glimmer_fetch) as fetch:
+                policy.fetch_draft(setup, "test", "DFlash-2")
+                policy.fetch_draft(setup, "test", "DFlash-2")
+                fetch.assert_called_once_with(None, name, folder, False)
+                self.assertEqual((folder / name).read_bytes(), data)
+                self.assertIn(pin[1], setup.mark_text(folder / name))
+                self.assertEqual(model.read_bytes(), b"unchanged")
+                self.assertEqual(json.loads(recipe.read_text(encoding="utf8")), cfg)
+
+    def test_drafter_validates_installation_and_download(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, STRATA_INSTALL_DIR=root):
+            folder = Path(root)
+            model = folder / "weights"
+            model.touch()
+            args = ["--model", str(model)]
+            recipe = folder / "strata-test.json"
+            cfg = dict(arch="nemochonk", args=args, args_written=args)
+            for overrides, model_id, name in [({}, "../test", "DMTP-5"), ({"custom": True}, "test", "DMTP-5"),
+                                              ({"own_gguf_dir": root}, "test", "DMTP-5"), ({}, "test", "DSpark-3")]:
+                recipe.write_text(json.dumps(dict(cfg, **overrides)), encoding="utf8")
+                with self.assertRaises(ValueError):
+                    policy.fetch_draft(setup, model_id, name)
+            for arch, method, label in [("nemochonk", "nemochonk_fetch", "DMTP-5"), ("deepseek41", "dsv41_fetch", "DSpark-3")]:
+                recipe.write_text(json.dumps(dict(cfg, arch=arch)), encoding="utf8")
+                with patch.object(setup, method) as fetch, self.assertRaisesRegex(ValueError, "Incomplete"):
+                    policy.fetch_draft(setup, "test", label)
+                fetch.assert_called_once()
+
     def test_routing(self):
         self.assertEqual(policy.sources(url, ()), [ms, mirror, url])
         self.assertEqual(policy.sources(url, (ms, url)), [mirror, url])

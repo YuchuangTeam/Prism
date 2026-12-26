@@ -23,7 +23,7 @@ export function TurnIndex({messages,thread,onJump}:{
   useLayoutEffect(()=>{
     const el=thread.current
     if(!el||count<2)return
-    const questions=el.querySelectorAll<HTMLElement>(".user-reply")
+    const questions=el.querySelectorAll<HTMLElement>(".column > .user-reply")
     const track=()=>{
       const focus=el.getBoundingClientRect().top+Math.min(95,el.clientHeight*.3)
       let low=0,high=questions.length-1
@@ -57,7 +57,7 @@ export function TurnIndex({messages,thread,onJump}:{
     show({index,top:Math.max(margin,Math.min(y,height-margin))})
   }
   function jump(index:number){
-    const el=thread.current!,question=el.querySelectorAll(".user-reply")[index]
+    const el=thread.current!,question=el.querySelectorAll(".column > .user-reply")[index]
     if(!question)return
     onJump()
     el.scrollTop+=question.getBoundingClientRect().top-el.getBoundingClientRect().top-16

@@ -8,7 +8,7 @@ namespace Prism;
 
 internal sealed record WebHit(string Title,string Url,string Snippet);
 
-internal static class WebTools {
+internal static partial class WebTools {
     // Fetch only public destinations. Check the actual addresses used by the socket, including on redirects.
     internal static bool Public(IPAddress address){
         if(address.IsIPv4MappedToIPv6)address=address.MapToIPv4();
@@ -19,10 +19,10 @@ internal static class WebTools {
             !(a[0]==100&&a[1] is >=64 and <=127)&&!(a[0]==192&&a[1] is 0 or 168)&&
             !(a[0]==198&&a[1] is 18 or 19)&&!(a[0]==169&&a[1]==254)&&!(a[0]==172&&a[1] is >=16 and <=31);
     }
-    public static Uri Address(string text){
-        if(text.Length>2048||!Uri.TryCreate(text,UriKind.Absolute,out var u)||u.Scheme!="https"||!u.IsDefaultPort||
+    public static Uri Address(string text,bool allowHttp=false){
+        if(text.Length>2048||!Uri.TryCreate(text,UriKind.Absolute,out var u)||(u.Scheme!="https"&&!(allowHttp&&u.Scheme=="http"))||!u.IsDefaultPort||
            u.HostNameType!=UriHostNameType.Dns||!u.Host.Contains('.')||u.UserInfo!=""||u.IsLoopback||u.IdnHost.EndsWith(".local"))
-            throw new InvalidDataException(T("只允许读取公开的 HTTPS 网页。","Only public HTTPS pages can be read."));
+            throw new InvalidDataException(allowHttp?T("仅支持公开 HTTP(S) 网址和默认端口。","Use a public HTTP(S) address with the default port."):T("只允许读取公开的 HTTPS 网页。","Only public HTTPS pages can be read."));
         return u;
     }
     static async ValueTask<Stream> Connect(SocketsHttpConnectionContext ctx,CancellationToken ct) {
@@ -35,10 +35,31 @@ internal static class WebTools {
         }
         throw new HttpRequestException(T("无法连接公网地址。","Could not reach the public address."));
     }
-    internal static readonly HttpClient Client=new(new SocketsHttpHandler{
+    internal static readonly HttpClient Client=PublicClient(12);
+    static readonly HttpClient ApiClient=PublicClient(120);
+    static HttpClient PublicClient(int seconds)=>new(new SocketsHttpHandler{
         AutomaticDecompression=DecompressionMethods.All,AllowAutoRedirect=false,UseCookies=false,UseProxy=false,
         ConnectCallback=Connect,ConnectTimeout=TimeSpan.FromSeconds(5)
-    }){Timeout=TimeSpan.FromSeconds(12),MaxResponseContentBufferSize=2_000_000};
+    }){Timeout=TimeSpan.FromSeconds(seconds),MaxResponseContentBufferSize=2_000_000};
+
+    internal static string Article(string html){
+        const RegexOptions flags=RegexOptions.IgnoreCase|RegexOptions.Singleline|RegexOptions.CultureInvariant;
+        var timeout=TimeSpan.FromMilliseconds(400);
+        string Strip(string s,string regex)=>Regex.Replace(s,regex," ",flags,timeout);
+        html=Strip(html,@"<!--.*?-->");
+        html=Strip(html,@"<(script|style|svg|noscript|nav|footer|head|aside|form|template|iframe)\b[^>]*>.*?</\1\s*>");
+        html=Strip(html,"""<(div|ul|section)\b[^>]*\b(?:class|id|role)\s*=\s*["'][^"']*\b(?:navigation|nav|menu|sidebar|breadcrumb|footer|copyright|related|recommend|share|advertisement|ad-list)\b[^"']*["'][^>]*>.*?</\1\s*>""");
+        // Prefer the longest main story over site chrome. Keep inline links
+        // inside paragraphs, remove standalone runs of navigation links.
+        foreach(var tag in new[]{"article","main"}){
+            var match=Regex.Matches(html,@"<"+tag+@"\b[^>]*>(.*?)</"+tag+@"\s*>",flags,timeout)
+                .OrderByDescending(m=>m.Groups[1].Length).FirstOrDefault();
+            if(match==null)continue;
+            html=match.Groups[1].Value;break;
+        }
+        html=Strip(html,@"(?:<a\b[^>]*>[^<]{0,90}</a>\s*(?:[|·•/]\s*)?){5,}");
+        return WebUtility.HtmlDecode(Strip(html,@"<[^>]+>"));
+    }
 
     public static async Task<string> Read(Uri address,CancellationToken ct){
         using var req=new HttpRequestMessage(HttpMethod.Get,address);
@@ -49,13 +70,10 @@ internal static class WebTools {
         if(r.Content.Headers.ContentType?.MediaType is not ("text/html" or "text/plain" or "application/xhtml+xml" or "application/json" or "text/markdown"))
             throw new InvalidDataException(T("此网址未返回可读取的文本。","No readable text returned."));
         string data=await r.Content.ReadAsStringAsync(ct);
-        if(r.Content.Headers.ContentType?.MediaType?.Contains("html")==true){
-            data=Regex.Replace(data,@"<(script|style|svg|noscript|nav|footer|head)\b[^>]*>.*?</\1\s*>"," ",RegexOptions.Singleline|RegexOptions.IgnoreCase,TimeSpan.FromMilliseconds(500));
-            data=WebUtility.HtmlDecode(Regex.Replace(data,@"<[^>]+>"," ",RegexOptions.None,TimeSpan.FromMilliseconds(400)));
-        }
+        if(r.Content.Headers.ContentType?.MediaType?.Contains("html")==true)data=Article(data);
         data=Regex.Replace(data,@"\s+"," ").Trim();
         if(data.Length==0)throw new InvalidDataException(T("网页没有可读取的正文。","No readable page content."));
-        return data[..Math.Min(data.Length,16000)];
+        return data;
     }
 }
 
@@ -97,6 +115,7 @@ internal static class PublicSearch {
     static readonly Regex Bing=Rx("""<li\b[^>]*\bclass=["']b_algo\b[^>]*>.*?<h2\b[^>]*>\s*<a\b(?<attr>[^>]*)>(?<title>.*?)</a>""");
     static readonly Regex UrlAttr=Rx("""\bhref\s*=\s*["']([^"']+)["']""");
     static readonly Regex Excerpt=Rx("""<(?:a|td|div)\b[^>]*class=["'][^"']*result(?:__|-|_)snippet[^"']*["'][^>]*>(.*?)</(?:a|td|div)>""");
+    static readonly Regex ResultBoundary=Rx("""</li\s*>|<(?:div|li)\b[^>]*class=["'](?:result\s|result["']|b_algo\b)""");
     static readonly Regex Para=Rx(@"<p\b[^>]*>(.*?)</p>");
     static readonly Regex Tag=Rx("<[^>]*>");
     static string Plain(string html,int cap){
@@ -129,7 +148,10 @@ internal static class PublicSearch {
             string title=Plain(m.Groups["title"].Value,140);
             if(!IsWeb(url)||title.Length==0||hits.Any(x=>x.Url==url))continue;
             int start=m.Index+m.Length,end=i+1<matches.Length?matches[i+1].Index:page.Length;
-            string snippet=(bing?Para:Excerpt).Match(page.Substring(start,Math.Min(end-start,8000))).Groups[1].Value;
+            string fragment=page.Substring(start,Math.Min(end-start,8000));
+            var boundary=ResultBoundary.Match(fragment);
+            if(boundary.Success)fragment=fragment[..boundary.Index];
+            string snippet=(bing?Para:Excerpt).Match(fragment).Groups[1].Value;
             hits.Add(new(title,url,Plain(snippet,320)));
         }
         return hits;

@@ -1,7 +1,8 @@
+import {featureIcons} from "./Icons"
 import {tr} from "./i18n"
 import {useLayoutEffect,useRef,useState,type MouseEvent,type ReactNode} from "react"
 import {createPortal} from "react-dom"
-import {Archive,ArchiveRestore,Ellipsis,Pin,PinOff,SquarePen,Trash2,type LucideIcon} from "lucide-react"
+import {ArchiveRestore,Ellipsis,Pin,PinOff,SquarePen,Trash2,type LucideIcon} from "lucide-react"
 import {rpc,type Entry,type Config,type Chat} from "./bridge"
 import {askName,askWorkspace,reportError} from "./Dialog"
 
@@ -72,7 +73,7 @@ function ContextMenu({menu,close,choose,locked}:{menu:Menu,close:()=>void,choose
     {project?<>{pin}{rename}</>:<>{rename}{pin}</>}
     <hr/>
     {menu.archived?option("restore",project?tr("恢复工作区"):tr("恢复对话"),ArchiveRestore)
-      :option("archive",project?tr("归档工作区"):tr("归档"),Archive,true)}
+      :option("archive",project?tr("归档工作区"):tr("归档"),featureIcons.archive,true)}
     {!project&&option("delete",tr("永久删除"),Trash2,true)}
   </ActionMenu>
 }

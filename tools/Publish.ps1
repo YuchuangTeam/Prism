@@ -25,4 +25,5 @@ if (!(Test-Path -LiteralPath 'stage\Prism.exe')) { throw 'Published Windows appl
 if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
 $exe = "Prism-$version-win-x64-setup.exe"
 $hash = (Get-FileHash "dist\$exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  $exe" | Set-Content dist\checksums.txt -Encoding ascii
+# Use LF so the same file also works with shasum on macOS.
+"$hash  $exe`n" | Set-Content dist\checksums.txt -Encoding ascii -NoNewline

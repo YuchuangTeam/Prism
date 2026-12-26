@@ -1,20 +1,33 @@
-import {test} from "node:test";
+import {after,before,test} from "node:test";
 import assert from "node:assert/strict";
 import {chromium} from "playwright-core";
 import {pathToFileURL} from "node:url";
 import {mkdir} from "node:fs/promises";
 import {resolve} from "node:path";
 
+let browser
+before(async()=>{
+  browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
+})
+after(()=>browser?.close())
+
+async function newTestPage(t,options){
+  const context=await browser.newContext(options)
+  t.after(()=>context.close())
+  return context.newPage()
+}
+
 function mock(){
-  const settings={port:42763,lan:false,keys:[],search:{limit:8,keyless:["exa","firecrawl","parallel","tavily","tinyfish"],keyed:["exa","tavily"],pages:["bing","duckduckgo"]},access:{},projects:{},labels:{},rules:{web_fetch:"allow",calculate:"allow",get_current_time:"allow"},overrides:{},siteRules:{}};
+  const settings={builtInBrowser:false,computerUse:false,browser:{recordHistory:true,downloadFolder:"",askDownload:false},port:42763,lan:false,keys:[],search:{limit:8,keyless:["exa","firecrawl","parallel","tavily","tinyfish"],keyed:["exa","tavily"],pages:["bing","duckduckgo"]},projects:{},labels:{},access:{},defaultAccess:"full",siteRules:{}};
   const status={instances:[],jobs:[],engine:"0.1.94",control:"0.1.94",folder:"D:\\AI\\models",catalog:[{id:"qwen4",name:"Qwen4",variants:[{id:"q4",name:"Compact",installed:false,gb:11.5}]}],service:{urls:["http://127.0.0.1:42763/v1"],active:0},models:["qwen4-35b-a3b-ud-q6_k_xl","qwen3.8-flash-next-iq3_s","glimmer-gsq-rco-chips-iq2_xs","nemochonk-chips-ultra"].map(name=>({id:name,name,efforts:name.startsWith("glimmer")?["low","medium","high","xhigh"]:name.startsWith("qwen4")?["off","low","high","xhigh"]:["off","low","medium","high"],context:262144,ready:true,gb:14.6}))};
   // Uncatalogued models fall back to the names supplied by Strata.
   for(const [index,name] of ["Qwen4-35B-A3B","Qwen3.8-Flash-Next","Muse-Glimmer","Mistral 5 Nano NemoChonk-Nano-95B-A7B"].entries())
     status.models[index].name=name
   let receive,chat;
   settings.serviceKeys=[{id:"service",name:"默认密钥",suffix:"D9A7",enabled:true}]
-  window.calls=[];window.refreshes=0;
-  window.finish=(error)=>{if(!chat)throw Error("No pending reply"); receive({data:{id:chat,error,result:{generated:4,prompt:40,finish:"stop",rate:10}}});chat=null}
+  window.calls=[];window.refreshes=0;window.steers=[];
+  window.deliver=()=>{for(const m of window.steers.splice(0))receive({data:{id:chat,kind:"steered",value:m.id}})};
+  window.finish=(error,extra={})=>{if(!chat)throw Error("No pending reply"); receive({data:{id:chat,error,result:{generated:4,prompt:40,finish:"stop",rate:10,...extra}}});chat=null}
   window.delta=(text)=>receive({data:{id:chat,kind:"delta",value:{turn:0,text,reason:""}}});
   const chats=new Map();
   window.chrome=window.chrome||{};
@@ -42,11 +55,12 @@ function mock(){
             status.instances.push({id:"test",model:seed.model,api:seed.model,context:262144,status:"ready"})
             status.models.push({id:"unknown",name:"本地模型",ready:true,gb:10,context:16384})
           }
-          return reply({settings,chats:seed?[seed]:[]})
+          return reply({settings,chats:seed?[seed]:[],resume:window.updateResume})
         }
         case "compact":window.compact=data;return reply({summary:"早期对话的简短摘要"})
         case "copy":window.copied=data.text;return reply();
         case "link":window.openedLink=data.url;return reply();
+        case "externalLink":window.externalLink=data.url;return reply();
         case "copyKey":window.copiedKey=data;return reply();
         case "serviceKey":{
           const key=settings.serviceKeys.find(k=>k.id===data.id)
@@ -113,13 +127,77 @@ function mock(){
           if(data.action==="archive"||data.action==="restore")row.archived=data.action==="archive"
           return reply(settings)
         }
-        case "access":settings.access[data.id]=data.mode;return reply(settings);
-        case "save":chats.set(data.id,data);return reply();
+        case "access":settings.access[data.id]=data.mode;return reply(settings)
+        case "defaultAccess":
+          for(const chatId of chats.keys())settings.access[chatId]??=settings.defaultAccess
+          settings.defaultAccess=data.mode;return reply(settings)
+        case "voices":return reply(["System Voice"])
+        case "voicePlay":window.spoken=data;return reply()
+        case "voicePlaying":return reply(!!window.spoken)
+        case "voiceStop":window.spoken=null;return reply()
+        case "windows":return reply([{id:"one",title:"Prism Test Window",maximized:false,minimized:false}])
+        case "windowAction":window.windowAction=data;return reply()
+        case "computerUse":settings.computerUse=data.enabled;return reply(settings)
+        case "browse":window.webPage=data.url;return reply()
+        case "browserSetting":
+          if(data.key==="builtInBrowser")settings.builtInBrowser=data.enabled
+          else settings.browser[data.key]=data.enabled
+          return reply(settings)
+        case "downloadFolder":settings.browser.downloadFolder=data.reset?"":"D:\\Files";return reply(settings)
+        case "browserRecords":return reply((data.downloads?window.downloadLog:window.visitLog)||[])
+        case "forgetRecord":{
+          const key=data.downloads?"downloadLog":"visitLog"
+          return reply(window[key]=window[key].filter(r=>data.id!=="*"&&r.id!==data.id))
+        }
+        case "clearBrowser":window.visitLog=[];return reply()
+        case "showDownload":window.revealed=data.id;return reply()
+        case "managedTrees":return reply(window.trees||[])
+        case "checkGenerated":window.checkText=data.text;return reply({text:"// masked",notes:["review"],repaired:true})
+        case "repairCode":window.review=data;return reply("// local repair")
+        case "saveCodeCopy":window.copiedCode=data.text;return reply(true)
+        case "openTree":window.openedTree=data.treeId;return reply()
+        case "connections":return reply(window.profiles??=[])
+        case "connect":window.connect=data;return reply()
+        case "saveConnection":{
+          const item={...data,id:data.id||crypto.randomUUID()}
+          window.profiles=[...window.profiles.filter(c=>c.id!==item.id),item]
+          return reply(window.profiles)
+        }
+        case "removeConnection":return reply(window.profiles=window.profiles.filter(c=>c.id!==data.id))
+        case "projectAction":
+          window.projectJob=data
+          if(data.action==="pushPlan")return reply({branch:"test",head:"abc",remote:"origin",destination:"refs/heads/test",address:"example.invalid",lease:data.forceWithLease?"def":undefined})
+          if(data.action==="staged")return reply({branch:"test",head:"abc",tree:"123",stats:"main.ts | 3 ++-"})
+          if(data.action==="reviewFile")return reply({text:"// local preview",notes:["check file"],repaired:true})
+          if(data.action==="commitStats")return reply("main.ts | 3 ++-")
+          return reply(data.action==="security"?
+            {count:2,findings:[{path:".env",issue:"check file"},{path:"main.ts",issue:"check file",canReview:true}],skipped:0,limited:false}:
+            {code:0,output:"OK "+data.action,truncated:false})
+        case "services":return reply(window.toolConnections||[])
+        case "serviceAdd":{
+          const {secret,...row}=data
+          window.toolConnections=[...(window.toolConnections||[]),{...row,id:"tooltest",local:true}]
+          return reply(window.toolConnections)
+        }
+        case "serviceDelete":return reply(window.toolConnections=[])
+        case "jobs":return reply([])
+        case "runningJobs":return reply(window.runningJobs||[])
+        case "stopService":
+          window.stoppedJob=data
+          window.runningJobs=window.runningJobs.filter(row=>row.runId!==data.runId)
+          return reply(window.runningJobs)
+        case "personal":return reply(window.personal??={instructions:"",useInstructions:false,memories:[],useMemory:false})
+        case "personalSave":
+          Object.assign(window.personal,data.section==="memory"?{memories:data.items,useMemory:data.enabled}:{instructions:data.text,useInstructions:data.enabled})
+          return reply(window.personal)
+        case "importPreview":return reply({file:"test.json",chats:1,messages:2})
+        case "importSave":window.imported=true;return reply([...chats.values()])
+        case "save":chats.set(data.id,data);window.lastSaved=data;return reply();
         case "read":return reply(chats.get(data.id));
         case "branch":{
           const source=chats.get(data.id)
-          const copy={...source,id:crypto.randomUUID(),title:"分支 · "+source.title,updated:Date.now(),messages:source.messages.slice(0,data.index+1),queue:[]}
-          if(copy.summary?.count>data.index)delete copy.summary
+          const copy={...source,goal:undefined,id:crypto.randomUUID(),title:"分支 · "+source.title,updated:Date.now(),messages:source.messages.slice(0,data.index+1),queue:[]}
+          if(copy.summary?.count>data.index||copy.summary?.messageIndex>data.index)delete copy.summary
           settings.access[copy.id]=settings.access[data.id]
           chats.set(copy.id,copy)
           return reply({chat:copy,settings})
@@ -150,8 +228,13 @@ function mock(){
           status.instances=[{id:"one",model:data.id,status:"ready",api:data.id,context:selected.context}]
           return reply({id:""})
         }
+        case "steer":
+          if(!chat||window.calls.at(-1).turnId!==data.turnId)return reply(false)
+          window.steers.push(data)
+          return reply(true)
         case "chat":
           chat=id;window.calls.push(data);
+          window.savedWorkspaceAtChat=chats.get(data.chatId)?.projectId
           if(window.streamTest){window.stream=(kind,value)=>send({id,kind,value});return}
           if(window.summarize){
             send({id,kind:"compressing",value:true})
@@ -168,13 +251,18 @@ function mock(){
           send({id:chat,kind:"delta",value:{turn:1,text:ok?'**可以。** 自动选择模式会在限流或额度耗尽时尝试其他服务。\n\n'+'~~~json\n{"websearch":{"provider":"random"}}\n~~~':"已停止联网。",reason:""}});
           send({id:chat,result:{rate:74,prompt:1230,total:2456,generated:76,finish:"stop"}});return reply();
         }
-        case "rule":
-          if(data.id)(settings.overrides[data.id]??={})[data.tool]=data.mode;else settings.rules[data.tool]=data.mode;
-          return reply(settings);
-        case "engines":return reply(window.library??{families:[],total:0,serving:false});
+        case "engines":
+          if(window.delayEngines){window.showEngines=()=>{window.delayEngines=false;reply(window.library)};return}
+          return reply(window.library??{families:[],total:0,serving:false});
         case "useEngine":case "removeEngine":
-          window.changeEngine={method,data};return reply({})
-        case "updates":return reply([{id:"control",state:"current",installed:"0.1.94",offered:"0.1.94",size:0}]);
+          window.changeEngine={method,data}
+          if(method==="removeEngine"&&window.delayRemove){window.removed=error=>send({id,error,result:{}});return}
+          return reply({})
+        case "updates":return reply(window.updateRows??[{id:"control",state:"current",installed:"0.1.94",offered:"0.1.94",size:0}]);
+        case "update":
+          status.jobs=[{id:crypto.randomUUID(),kind:"update",state:"running",updates:structuredClone(window.updateRows),summary:"Downloading Control"}]
+          return reply({id:status.jobs[0].id})
+        case "restart":window.restarts=(window.restarts||0)+1;return reply()
         default:return reply();
       }
     }
@@ -185,9 +273,7 @@ async function assertFocusWithoutOutline(locator){
 }
 
 test("model lists sort naturally by display name without changing the loaded selection",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(5000)
   await page.addInitScript(()=>{
     window.modelOrderFixture=(status,settings)=>{
@@ -224,9 +310,7 @@ test("model lists sort naturally by display name without changing the loaded sel
 })
 
 test("startup prefers a loaded instance, then the exact saved model, then the smallest ready local model",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4000)
   await page.addInitScript(()=>{
     window.modelOrderFixture=(status,settings)=>{
@@ -288,9 +372,7 @@ test("startup prefers a loaded instance, then the exact saved model, then the sm
 })
 
 test("model tabs keep loaded state separate from the conversation selection",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(5000)
   await page.addInitScript(()=>{window.pickerFixture=true})
   await page.addInitScript(mock)
@@ -348,9 +430,7 @@ test("model tabs keep loaded state separate from the conversation selection",asy
   await page.locator(".model-list").waitFor({state:"detached"})
 })
 test('desktop navigation, confirmation, citations, permissions and new chat',async(t)=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1200,height:770}})
+  const page=await newTestPage(t,{viewport:{width:1200,height:770}})
   page.setDefaultTimeout(6000)
   const errors=[]; page.on("pageerror",e=>errors.push(e.message))
   await page.addInitScript(mock)
@@ -372,6 +452,19 @@ test('desktop navigation, confirmation, citations, permissions and new chat',asy
   assert.equal(await page.locator("textarea").inputValue(),"保留的草稿")
   await page.locator("textarea").fill("帮我核对一下这个网页。")
   await click("发送");await page.locator(".permission").waitFor();await snap("permission")
+  assert.equal(await page.locator(".reply .permission").count(),0)
+  await page.locator(".conversation.current .dot.waiting").waitFor()
+  assert.equal(await page.locator(".conversation.current :is(.activity-dots,.unread)").count(),0)
+  assert.equal(await page.locator(".permission .permit-top > .lucide-book-open").count(),1)
+  assert.equal(await page.locator(".composer-wrap > .permission + .composer").count(),1)
+  const card=await page.locator(".permission").boundingBox(),composer=await page.locator(".composer").boundingBox()
+  assert.ok(Math.abs(card.width-composer.width)<1&&Math.abs(card.y+card.height+8-composer.y)<1)
+  await page.getByRole("button",{name:"允许一次"}).focus()
+  await page.keyboard.press("ArrowDown")
+  assert.ok(await page.getByRole("button",{name:"本次对话允许"}).evaluate(b=>document.activeElement===b))
+  await click("设置工具权限")
+  await page.getByRole("menuitemradio",{name:"自动审批"}).click()
+  await page.locator(".controls .access.auto").waitFor()
   await click("设置");await click("工具与授权");await snap("tools")
   const go=async name=>page.locator(".pref-side").getByRole("button",{name,exact:true}).click()
   const choose=async(name,label)=>{
@@ -380,7 +473,13 @@ test('desktop navigation, confirmation, citations, permissions and new chat',asy
     await page.getByRole("option",{name:label,exact:true}).click()
     await field.getByText(label,{exact:true}).waitFor()
   }
-  await choose("数学计算权限","禁用")
+  assert.equal(await page.getByRole("radio").count(),3)
+  assert.equal(await page.getByRole("combobox").count(),0)
+  assert.ok(await page.getByRole("radio",{name:"完全访问"}).isChecked())
+  await page.getByRole("radio",{name:"每次询问"}).check()
+  await page.locator(".controls .access.auto").waitFor({state:"attached"})
+  assert.equal(await page.locator(".permission").count(),1)
+  await page.getByRole("radio",{name:"完全访问"}).check()
   await go("联网搜索")
   assert.equal(await page.locator('.pref-content :is([role=combobox],[role=switch]):visible').count(),0)
   assert.deepEqual(await page.locator(".search-sources span").allTextContents(),["Exa","Firecrawl","Parallel","Tavily","TinyFish"])
@@ -398,7 +497,7 @@ test('desktop navigation, confirmation, citations, permissions and new chat',asy
   await snap("api")
   for(const [width,height] of [[680,530],[812,560],[1024,700],[1440,900]]){
     await page.setViewportSize({width,height})
-    for (const section of ["常规","快捷键","外观","模型","模型库","工具与授权","引擎与更新","本地 API","联网搜索","已归档"]){
+    for (const section of ["常规","快捷键","外观","语音","数据导入","记忆","自定义指令","SSH 服务器","电脑操控","内置浏览器","模型","模型库","工具与授权","引擎与更新","本地 API","联网搜索","已归档"]){
       await go(section)
       assert.equal(await page.evaluate(()=>[...document.querySelectorAll(".pref-side,.pref-scroll,.pref-content,.pref-card,.pref-field,.model-row")].filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+1).map(e=>e.className).join(",")),"","overflow in "+section+" at "+width)
       if(width===680&&section==="模型")await snap("small")
@@ -436,9 +535,7 @@ test('desktop navigation, confirmation, citations, permissions and new chat',asy
 })
 
 test('dropdown focus, keyboard, positioning, themes, clipping and persistence',async(t)=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1180,height:790}})
+  const page=await newTestPage(t,{viewport:{width:1180,height:790}})
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
   page.setDefaultTimeout(4500)
@@ -537,24 +634,35 @@ test('dropdown focus, keyboard, positioning, themes, clipping and persistence',a
   assert.equal(await send.innerText(),"Ctrl + Enter")
   assert.equal(await theme.innerText(),"深色")
   await button("工具与授权").click()
-  await combo("读取网页权限").click()
-  await fits("读取网页权限","bottom")
-  await page.getByRole("option",{name:"允许",exact:true}).click()
-  assert.equal(await combo("读取网页权限").innerText(),"允许")
-  await button("默认权限").click()
-  await combo("读取网页权限").click()
-  await page.getByRole("option",{name:"禁用",exact:true}).click()
-  await button("本次对话").click()
-  assert.equal(await combo("读取网页权限").isDisabled(),true)
+  const mode=name=>page.getByRole("radio",{name,exact:true})
+  assert.equal(await button("默认权限").count(),0)
+  assert.equal(await button("本次对话").count(),0)
+  await mode("自动审批").check()
+  assert.ok(await mode("自动审批").isChecked())
+  await mode("每次询问").check()
+  assert.ok(await mode("每次询问").isChecked())
+  await button("自定义指令").click()
+  await page.getByRole("textbox",{name:"自定义指令"}).fill("短句")
+  await button("保存").click()
+  await button("记忆").click()
+  await page.locator(".pref-field:visible .pref-icon svg").first().waitFor({state:"attached"})
+  for(const selector of [".pref-list [aria-current=page] svg",".pref-field:visible .pref-icon svg"]){
+    assert.match(await page.locator(selector).first().getAttribute("class"),/lucide-brain\b/)
+  }
+  await page.getByRole("textbox",{name:"记忆"}).fill("示例记忆")
+  await button("添加记忆").click()
+  await page.getByText("示例记忆",{exact:true}).waitFor()
+  await button("数据导入").click()
+  await button("选择文件").click()
+  await button("导入").click()
+  assert.ok(await page.evaluate(()=>window.imported&&window.personal.instructions==="短句"&&window.personal.memories[0]==="示例记忆"))
   await button("返回应用").click()
   assert.equal(await page.locator("select").count(),0)
   assert.deepEqual(errors,[])
 })
 
 test("pasted and attached images open in a viewer and only their corner button removes them",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:810}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:810}})
   page.setDefaultTimeout(4000)
   await page.addInitScript(mock)
   await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
@@ -619,9 +727,7 @@ test("pasted and attached images open in a viewer and only their corner button r
 })
 
 test("bilingual prose, citations and sources keep a separate single-line toolbar on smaller windows",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1280,height:900}})
+  const page=await newTestPage(t,{viewport:{width:1280,height:900}})
   page.setDefaultTimeout(4500)
   await page.addInitScript(mock)
   await page.addInitScript(()=>{
@@ -662,9 +768,7 @@ test("bilingual prose, citations and sources keep a separate single-line toolbar
 })
 
 test("completed replies keep stats visible without hover and branches start at the selected reply",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1260,height:840}})
+  const page=await newTestPage(t,{viewport:{width:1260,height:840}})
   page.setDefaultTimeout(4500)
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -767,10 +871,81 @@ test("completed replies keep stats visible without hover and branches start at t
   assert.deepEqual(errors,[])
 })
 
-test("composer commands, queue, interrupt, failed reply, saved queues and scroll-to-bottom",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1280,height:800}})
+test("sidebar shows activity in workspaces and only completed unseen replies get a green dot",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1280,height:800}})
+  page.setDefaultTimeout(4500)
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{
+    window.manual=true
+    window.workspaces={demo:{name:"ReplyPilot"}}
+    window.focused=true
+    document.hasFocus=()=>window.focused
+  })
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  const focus=async value=>page.evaluate(value=>{
+    window.focused=value
+    window.dispatchEvent(new Event(value?"focus":"blur"))
+  },value)
+  const click=name=>page.getByRole("button",{name,exact:true}).first().click()
+  const row=page.locator(".project-chats .conversation")
+  const dots=row.locator(".activity-dots")
+  const unread=row.locator(".dot.unread")
+  const input=page.getByLabel("消息",{exact:true})
+  const send=async value=>{
+    await input.fill(value)
+    await input.press("Enter")
+    await dots.waitFor()
+    assert.equal(await dots.locator("i").count(),3)
+    assert.equal(await unread.count(),0)
+  }
+  const finish=async error=>{
+    await page.evaluate(error=>window.finish(error),error)
+    await dots.waitFor({state:"detached"})
+  }
+  await click("加载模型")
+  await page.locator(".send[aria-label=发送]").waitFor()
+  await click("在 ReplyPilot 新建对话")
+  const title="接着上次的工具自测继续。以下是具体要求"
+  await send(title)
+  if(process.env.PRISM_DOTS_CHECK)await page.locator(".workspace-group").screenshot({path:process.env.PRISM_DOTS_CHECK})
+  await finish()
+  assert.equal(await unread.count(),0)
+  await send("检查运行结果")
+  await focus(false)
+  await finish()
+  await unread.waitFor()
+  assert.equal(await unread.evaluate(el=>getComputedStyle(el).backgroundColor),"rgb(24, 173, 118)")
+  if(process.env.PRISM_UNREAD_CHECK)await page.locator(".workspace-group").screenshot({path:process.env.PRISM_UNREAD_CHECK})
+  await focus(true)
+  await unread.waitFor({state:"detached"})
+  await send("检查已完成的任务")
+  await click("设置")
+  await page.evaluate(()=>window.finish())
+  await page.getByRole("button",{name:"返回应用"}).waitFor()
+  await unread.waitFor({state:"attached"})
+  await click("返回应用")
+  await unread.waitFor({state:"detached"})
+  await send("取消此次检查")
+  await focus(false)
+  await click("停止回答")
+  await dots.waitFor({state:"detached"})
+  assert.equal(await unread.count(),0)
+  await send("检查失败")
+  await finish("失败")
+  assert.equal(await unread.count(),0)
+  await send("请继续")
+  await finish()
+  await unread.waitFor()
+  await page.locator(".sidebar .new").click()
+  await focus(true)
+  assert.equal(await unread.count(),1)
+  await row.locator("button").first().click()
+  await unread.waitFor({state:"detached"})
+  assert.equal(await page.evaluate(()=>localStorage.getItem("prism.unreadReplies.v1")),null)
+})
+
+test("composer commands, queue, steering, failed reply, saved queues and scroll-to-bottom",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1280,height:800}})
   const errors=[];page.on("pageerror",e=>errors.push(e.message))
   page.setDefaultTimeout(4500)
   await page.addInitScript(mock)
@@ -791,7 +966,7 @@ test("composer commands, queue, interrupt, failed reply, saved queues and scroll
   assert.equal(await page.locator(".commands").count(),0)
   await text.fill("/")
   assert.deepEqual(await page.locator(".commands button").evaluateAll(items=>items.map(item=>item.childNodes[1].textContent)),
-    ["新对话","搜索对话","添加附件","模型","权限"])
+    ["新对话","目标","搜索对话","添加附件","模型","权限"])
   await text.fill("/设置")
   assert.equal(await page.locator(".commands").count(),0)
   await text.fill("/权限")
@@ -830,20 +1005,25 @@ test("composer commands, queue, interrupt, failed reply, saved queues and scroll
   await page.locator(".queued [aria-label=删除排队消息]").last().click()
   assert.deepEqual(await items.allTextContents(),["补充时间和负责人","分成三个部分"])
   await page.locator(".queued").last().getByText("插话").click()
-  await check(2,"分成三个部分")
+  await page.locator(".steering .pending-send").waitFor()
   assert.deepEqual(await items.allTextContents(),["补充时间和负责人"])
-  await page.getByText("已停止回答").waitFor()
+  assert.equal(await page.evaluate(()=>window.calls.length),1)
+  await page.evaluate(()=>{window.delta("当前内容完整结束");window.deliver();window.delta("按补充消息继续")})
+  await page.locator(".steering .pending-send").waitFor({state:"detached"})
+  assert.equal(await page.locator(".steering .bubble").innerText(),"分成三个部分")
+  assert.equal(await page.locator(".reply .author").count(),1)
+  assert.equal(await page.getByText("已停止回答").count(),0)
   await text.fill("尚未发送的草稿")
   await finish("无法连接到本地模型，请检查服务状态后重试。")
   await page.getByText("这轮回复失败").waitFor()
   await page.locator(".queue-paused").waitFor()
   await snap("failure")
   await click("重试")
-  await check(3,"分成三个部分")
-  assert.equal(await page.evaluate(()=>window.calls[1].messages.length===window.calls[2].messages.length),true)
+  await check(2,"帮我整理一下这次讨论的要点。\n\n插话 · 分成三个部分")
+  assert.equal(await page.evaluate(()=>window.calls[0].messages.length===window.calls[1].messages.length),true)
   assert.equal(await text.inputValue(),"尚未发送的草稿")
   await finish()
-  await check(4,"补充时间和负责人")
+  await check(3,"补充时间和负责人")
   assert.equal(await items.count(),0)
   await page.evaluate(()=>window.delta("\n\n"+Array.from({length:45},(_,i)=>"- 第 "+(i+1)+" 条讨论记录").join("\n")))
   const thread=page.locator(".thread")
@@ -853,7 +1033,24 @@ test("composer commands, queue, interrupt, failed reply, saved queues and scroll
   const jump=page.locator(".jump")
   await jump.locator("span").waitFor()
   assert.equal(await jump.locator("i").count(),3)
-  assert.notEqual(await jump.locator("i").first().evaluate(el=>getComputedStyle(el).animationName),"none")
+  const activity=page.locator(".conversation.current .activity-dots")
+  const unread=page.locator(".conversation.current .dot.unread")
+  await activity.waitFor()
+  assert.equal(await unread.count(),0)
+  for(const reducedMotion of ["no-preference","reduce"]){
+    await page.emulateMedia({reducedMotion})
+    const dots=page.locator(".jump i, .conversation.current .activity-dots i")
+    const initial=await dots.evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).opacity))
+    assert.equal(initial.length,6)
+    await page.waitForFunction(start=>{
+      const nodes=[...document.querySelectorAll(".jump i, .conversation.current .activity-dots i")]
+      const values=nodes.map(el=>getComputedStyle(el).opacity)
+      return nodes.length===6&&[0,3].every(offset=>{
+        const trio=values.slice(offset,offset+3)
+        return new Set(trio).size>1&&trio.some((v,i)=>v!==start[offset+i])
+      })
+    },initial)
+  }
   await snap("jump")
   await jump.hover()
   assert.ok(await jump.locator("svg").isVisible())
@@ -861,10 +1058,13 @@ test("composer commands, queue, interrupt, failed reply, saved queues and scroll
   await page.evaluate(()=>window.delta("\n\n最后一个小结。"))
   await finish()
   await page.locator(".jump:not(.working) svg").waitFor()
+  assert.equal(await activity.count(),0)
+  await unread.waitFor()
   assert.equal(await thread.evaluate(el=>el.scrollTop),200)
   await snap("jump-idle")
   await jump.click()
   await jump.waitFor({state:"detached"})
+  await unread.waitFor({state:"detached"})
   await text.fill("/")
   await text.press("ArrowDown")
   await page.locator(".commands").waitFor()
@@ -872,7 +1072,7 @@ test("composer commands, queue, interrupt, failed reply, saved queues and scroll
   await text.press("Escape")
   assert.equal(await text.inputValue(),"/")
   await type("继续")
-  await check(5,"继续")
+  await check(4,"继续")
   await type("发送下一段")
   await click("停止回答")
   await page.locator(".queue-paused").waitFor()
@@ -882,8 +1082,8 @@ test("composer commands, queue, interrupt, failed reply, saved queues and scroll
   await page.locator(".history .row button").first().click()
   await page.locator(".queue-paused").waitFor()
   assert.equal(await page.locator(".controls .access").innerText(),"每次询问")
-  assert.equal(await page.evaluate(()=>window.calls.length),5)
-  await click("继续发送");await check(6,"发送下一段")
+  assert.equal(await page.evaluate(()=>window.calls.length),4)
+  await click("继续发送");await check(5,"发送下一段")
   await finish("模型连接中断")
   await page.locator(".reply-failed").waitFor()
   await snap("error")
@@ -906,10 +1106,190 @@ test("composer commands, queue, interrupt, failed reply, saved queues and scroll
   assert.deepEqual(errors,[])
 })
 
+test("spoken updates stay outside collapsible activity and consecutive tool rows are compact",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
+  page.setDefaultTimeout(4500)
+  await page.addInitScript(()=>{window.streamTest=true})
+  await page.addInitScript(mock)
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.getByRole("button",{name:"加载模型",exact:true}).click()
+  await page.locator(".send[aria-label=发送]").waitFor()
+  const input=page.getByLabel("消息",{exact:true})
+  const start=async()=>{
+    await input.fill("测试分段")
+    await input.press("Enter")
+    await page.locator(".send.stop").waitFor()
+  }
+  const delta=(turn,reason,text="")=>page.evaluate(value=>window.stream("delta",value),{turn,reason,text})
+  await start()
+  await delta(0,"计划","我会核对**文件**。")
+  await page.evaluate(()=>{
+    for(let i=0;i<5;i++)window.stream("tool",{id:"t"+i,name:"calculate",input:"1+"+i,state:"done",info:String(i+1)})
+  })
+  await delta(1,"检查","第一组完成。")
+  await page.evaluate(()=>window.stream("tool",{id:"end",name:"get_current_time",state:"done",info:"08:00"}))
+  await delta(2,"","最后的结论。")
+  await page.locator(".reply>.prose").last().filter({hasText:"最后的结论"}).waitFor()
+  const paragraphs=page.locator(".reply>.prose")
+  const sequence=["我会核对文件。","第一组完成。","最后的结论。"]
+  const checkFinal=async()=>{
+    assert.deepEqual(await paragraphs.allTextContents(),sequence.slice(-1))
+    assert.equal(await page.locator(".turn-trigger").count(),1)
+    assert.equal(await page.locator(".turn-details").count(),0)
+    assert.equal(await page.getByText("第一组完成。",{exact:true}).count(),0)
+  }
+  const spacing=async()=>{
+    const pitch=await page.locator(".step").evaluateAll(steps=>steps[1].getBoundingClientRect().top-steps[0].getBoundingClientRect().top)
+    assert.ok(pitch>=20&&pitch<=25,"tool pitch "+pitch)
+  }
+  assert.deepEqual(await paragraphs.allTextContents(),sequence)
+  assert.equal(await page.locator(".reply>.prose strong").innerText(),"文件")
+  await spacing()
+  await page.evaluate(()=>window.finish())
+  await page.locator(".turn-trigger").waitFor()
+  await checkFinal()
+  await page.locator(".reply footer [aria-label='复制 Markdown']").click()
+  await page.waitForFunction(()=>window.copied==="最后的结论。")
+  assert.equal(await page.locator(".reply .step").count(),0)
+  await page.locator(".turn-trigger").click()
+  await page.locator(".turn-details .step").first().waitFor()
+  assert.equal(await page.locator(".step").count(),6)
+  assert.deepEqual(await page.locator(".reply .prose").allTextContents(),sequence)
+  assert.equal(await page.locator(".turn-details .prose strong").innerText(),"文件")
+  assert.equal(await page.locator(".turn-details .prose").first().evaluate(el=>getComputedStyle(el).lineHeight),"24px")
+  await spacing()
+  if(process.env.PRISM_UI_CHECK){
+    await page.setViewportSize({width:1130,height:960})
+    await page.waitForTimeout(250)
+    await page.screenshot({path:process.env.PRISM_UI_CHECK})
+  }
+  await page.keyboard.press("Control+n")
+  await page.locator(".reply").waitFor({state:"detached"})
+  await page.locator(".row.conversation").filter({hasText:"测试分段"}).click()
+  await paragraphs.last().filter({hasText:"最后的结论"}).waitFor()
+  await checkFinal()
+})
+
+test("automatic reasoning collapse holds the reading position and tool scripts preserve indentation",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1180,height:836}})
+  page.setDefaultTimeout(4000)
+  await page.addInitScript(()=>{window.streamTest=true})
+  await page.addInitScript(mock)
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.getByRole("button",{name:"加载模型",exact:true}).click()
+  await page.locator(".send[aria-label=发送]").waitFor()
+  const input=page.getByLabel("消息",{exact:true})
+  await input.fill("检查脚本的换行和缩进")
+  await input.press("Enter")
+  await page.waitForFunction(()=>!!window.stream)
+  const stream=(kind,value)=>page.evaluate(([kind,value])=>window.stream(kind,value),[kind,value])
+  const delta=(turn,reason,text="")=>stream("delta",{turn,reason,text})
+  const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))))
+  const top=async()=>{await settle();return page.locator(".thread").evaluate(el=>el.scrollTop)}
+  const long=Array.from({length:25},(_,i)=>"正在核对第 "+(i+1)+" 个文件。").join("\n")
+  await delta(0,"",long+"\n\n开始检查。")
+  await stream("tool",{id:"a",name:"workspace_grep",state:"done",input:"tools",info:"找到 2 项"})
+  await delta(1,long)
+  await page.locator(".reason[open]").waitFor()
+  const start=await top()
+  assert.ok(start>100)
+  const code="for path in ['src/main.py', 'tests/sample.py']:\n    with open(path, 'rb') as f:\n        data = f.read()\n    print(path, len(data), data.count(b'\\n'))"
+  const script={id:"b",name:"python",state:"done",input:"Python · "+code,info:"退出码 0"}
+  await stream("tool",script)
+  await page.locator(".reason[open]").waitFor({state:"detached"})
+  assert.ok(Math.abs(await top()-start)<=1,"folding before tool moved the thread")
+  await delta(2,long)
+  await page.locator(".reason[open]").waitFor()
+  const second=await top()
+  assert.ok(second>=start&&second-start<90,"previous gap was not reused")
+  await delta(2,"","已核对换行，下面检查缩进。")
+  await page.getByText("已核对换行，下面检查缩进。").waitFor()
+  assert.ok(Math.abs(await top()-second)<=1,"folding before prose moved the thread")
+  assert.equal(await page.locator(".jump").count(),0)
+  await stream("tool",{...script,id:"c",name:"shell",input:"PowerShell · Write-Output '"+("abc".repeat(90))+"'"})
+  await delta(3,long)
+  await page.locator(".reason[open]").waitFor()
+  const thread=page.locator(".thread")
+  await thread.evaluate(el=>el.scrollTop-=105)
+  await page.locator(".jump").waitFor()
+  const reading=await top()
+  await delta(3,"","检查完成，脚本中的缩进和换行都正确。")
+  await page.getByText("检查完成，脚本中的缩进和换行都正确。").waitFor()
+  assert.ok(Math.abs(await top()-reading)<=1,"scrolling up must keep the reading position")
+  await page.locator(".step summary").nth(1).click()
+  const python=page.locator(".tool-code").first()
+  await python.locator(".hljs-keyword").first().waitFor()
+  assert.equal(await python.locator("code").textContent(),code)
+  assert.equal(await python.locator("code").evaluate(el=>getComputedStyle(el).whiteSpace),"pre")
+  await python.getByRole("button",{name:"复制代码"}).click()
+  assert.equal(await page.evaluate(()=>window.copied),code)
+  await page.locator(".step summary").last().click()
+  const shell=page.locator(".step").last().locator(".tool-code pre")
+  await shell.waitFor()
+  assert.ok(await shell.evaluate(el=>el.scrollWidth>el.clientWidth))
+  assert.ok(await thread.evaluate(el=>el.scrollWidth===el.clientWidth))
+  await page.locator(".step summary").last().click()
+  if(process.env.PRISM_CODE_CHECK){
+    await page.mouse.move(2,2)
+    await thread.evaluate(el=>el.scrollTop=el.scrollHeight)
+    await settle()
+    await page.screenshot({path:process.env.PRISM_CODE_CHECK})
+  }
+  await page.evaluate(()=>window.finish())
+  await page.locator(".turn-trigger").waitFor()
+  assert.equal(await page.locator(".turn-trigger").count(),1)
+  assert.equal(await page.locator(".tool-code").count(),0)
+  if(process.env.PRISM_FINAL_CHECK)await page.screenshot({path:process.env.PRISM_FINAL_CHECK})
+})
+
+test("language registry covers all bundled grammars, shell tools and unknown plain code",async t=>{
+  const {all}=await import("lowlight")
+  const page=await newTestPage(t,{viewport:{width:1100,height:800}})
+  page.setDefaultTimeout(8000)
+  const errors=[]
+  page.on("pageerror",err=>errors.push(err.message))
+  await page.addInitScript(()=>{window.streamTest=true})
+  await page.addInitScript(mock)
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.getByRole("button",{name:"加载模型",exact:true}).click()
+  await page.locator(".send[aria-label=发送]").waitFor()
+  await page.getByLabel("消息",{exact:true}).fill("多语言测试")
+  await page.getByRole("button",{name:"发送",exact:true}).click()
+  await page.waitForFunction(()=>!!window.stream)
+  const tools=[
+    ["shell","PowerShell","$value = 'ok'\nWrite-Output $value"],
+    ["shell","Bash","if true; then\n  echo 'ok'\nfi"],
+    ["sandbox","JavaScript","const n = 2;\nconsole.log(n ** 2)"],
+    ["python","Python","if True:\n    print('ok')"]
+  ]
+  for(const [name,lang,source] of tools){
+    const event={id:lang,name,state:"done",input:lang+" · "+source,info:"OK"}
+    await page.evaluate(value=>window.stream("tool",value),event)
+    const detail=page.locator(".step").nth(tools.findIndex(x=>x[1]===lang))
+    await detail.locator("summary").click()
+    await detail.locator("code span").first().waitFor({state:"attached",timeout:2500})
+    assert.equal(await detail.locator("code").textContent(),source)
+    await detail.getByRole("button",{name:"复制代码"}).click()
+    assert.equal(await page.evaluate(()=>window.copied),source)
+  }
+  const example={py:"def f(x):\n    return x",js:"const x = 1",tsx:"const n: number = 1",go:"func main() {}",rust:"fn main() {}",java:"class A {}",cpp:"int main() { return 0; }",cs:"public class Sample {}",sql:"SELECT 1",html:"<p>hello</p>",ps1:"Write-Host 'hello'",sh:"echo 'hello'",json:'{"hello": true}',yaml:"key: value",vue:"<template>Hello</template>",kotlin:"val x = 1",swift:"let x = 1",lua:"local x = true"}
+  const sources=Object.assign(Object.fromEntries(Object.keys(all).map(k=>[k,"hello 123"])),example,{unlisted:"    <script>unsafe()</script>  "})
+  const markdown=Object.entries(sources).map(([k,v])=>"~~~"+k+"\n"+v+"\n~~~").join("\n\n")
+  await page.evaluate(text=>{window.stream("delta",{text,reason:"",turn:1});window.finish()},markdown)
+  const blocks=page.locator(".reply>.prose .code")
+  await blocks.last().waitFor({state:"attached"})
+  assert.equal(await blocks.count(),Object.keys(sources).length)
+  const results=await blocks.evaluateAll(rows=>rows.map(el=>[el.querySelector("div>span").textContent,el.querySelector("code").textContent,!!el.querySelector("code span")]))
+  for(const [lang,value,highlighted] of results){
+    assert.equal(value,sources[lang],lang)
+    if(Object.hasOwn(example,lang))assert.ok(highlighted,lang+" missing syntax colors")
+  }
+  assert.equal(await blocks.last().locator("script").count(),0)
+  assert.deepEqual(errors,[])
+})
+
 test("only the current reasoning section opens automatically and it closes before tools or text",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4500)
   await page.addInitScript(()=>{window.streamTest=true})
   await page.addInitScript(mock)
@@ -932,9 +1312,18 @@ test("only the current reasoning section opens automatically and it closes befor
   await page.locator(".step").waitFor()
   assert.equal(await open.count(),0)
   await tool("done")
+  await page.locator(".step summary > .lucide-clock-3").waitFor()
   await delta(1,"第二段")
   await page.locator(".reason").nth(1).waitFor()
   assert.deepEqual(await open.allTextContents(),["第二段"])
+  await delta(1,"\n重复的思考".repeat(24))
+  await page.waitForFunction(()=>document.querySelector(".reason[open]>div")?.scrollTop>0)
+  const dims=await open.evaluate(el=>[el.clientHeight/parseFloat(getComputedStyle(el).lineHeight),el.scrollHeight-el.scrollTop-el.clientHeight])
+  assert.ok(Math.abs(dims[0]-10)<.1&&dims[1]<=1)
+  await open.evaluate(el=>new Promise(resolve=>{el.addEventListener("scroll",()=>resolve(),{once:true});el.scrollTop=0}))
+  await delta(1,"\n继续思考")
+  await open.filter({hasText:"继续思考"}).waitFor()
+  assert.equal(await open.evaluate(el=>el.scrollTop),0)
   await delta(1,"","正文")
   await page.locator(".reply .prose").waitFor()
   assert.equal(await open.count(),0)
@@ -954,9 +1343,7 @@ test("only the current reasoning section opens automatically and it closes befor
 })
 
 test("workspaces, contextual actions and timed answer disclosure persist across visits",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1280,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1280,height:800}})
   page.setDefaultTimeout(4500)
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -1015,7 +1402,7 @@ test("workspaces, contextual actions and timed answer disclosure persist across 
   assert.ok(await button("当前对话菜单").evaluate(el=>el===document.activeElement))
   await page.getByText("我会核对官方文档里关于自动切换的条件。").waitFor()
   await button("允许一次").click()
-  const trigger=page.locator(".turn-trigger")
+  const trigger=page.locator(".turn-trigger").first()
   await trigger.waitFor()
   assert.match(await trigger.innerText(),/^用时/)
   assert.equal(await trigger.getAttribute("aria-expanded"),"false")
@@ -1025,11 +1412,14 @@ test("workspaces, contextual actions and timed answer disclosure persist across 
   assert.equal(await page.locator(".thread").evaluate(nativeMenu),false)
   assert.equal(await page.locator(".reply").first().evaluate(nativeMenu),false)
   assert.equal(await input.evaluate(nativeMenu),true)
-  await trigger.click()
+  const spoken=page.locator(".reply>.prose").filter({hasText:"我会核对官方文档"})
+  assert.equal(await spoken.count(),0)
+  await page.locator(".turn-trigger").last().click()
   await page.locator(".turn-details .step").waitFor()
+  assert.equal(await page.locator(".turn-details .prose").count(),1)
   await page.getByText("我会核对官方文档里关于自动切换的条件。").waitFor()
   await snap("process")
-  await trigger.click()
+  await page.locator(".turn-trigger").last().click()
   const row=page.locator(".row.conversation")
   await row.hover()
   assert.equal(await row.locator(".row-menu").evaluate(el=>getComputedStyle(el).opacity),"1")
@@ -1054,19 +1444,28 @@ test("workspaces, contextual actions and timed answer disclosure persist across 
   await item("取消置顶")
   await page.locator(".project-chats .conversation").waitFor()
   await row.click({button:"right"});await item("归档")
-  await page.locator(".archive-toggle").click()
-  await button("恢复对话").click()
+  await row.waitFor({state:"detached"})
+  assert.equal(await page.locator(".history").getByText("已归档").count(),0)
+  const restore=async()=>{
+    await button("设置").click()
+    await button("已归档").click()
+    await button("取消归档").click()
+    await page.locator(".archive-row").waitFor({state:"detached"})
+    await button("返回应用").click()
+  }
+  await restore()
   await row.getByText("搜索配置").click()
   await trigger.waitFor()
   assert.equal(await trigger.getAttribute("aria-expanded"),"false")
   await project.click({button:"right"});await item("归档工作区")
-  await page.locator(".archive-toggle").click()
-  await button("恢复工作区").click()
+  await project.waitFor({state:"detached"})
+  assert.equal(await page.locator(".history").getByText("搜索配置").count(),0)
+  await restore()
   await row.getByText("搜索配置").click()
   await input.fill("再解释一下")
   await input.press("Enter");await button("拒绝").click()
   await page.getByText("已停止联网。").waitFor()
-  assert.equal(await trigger.count(),2)
+  assert.equal(await page.locator('.reply:has(.turn-trigger)').count(),2)
   assert.equal(await page.locator("main header strong").innerText(),"搜索配置")
   assert.equal(await page.evaluate(()=>window.calls[1].messages[1].text.includes("我会核对")),false)
   await row.click({button:"right"});await item("永久删除")
@@ -1080,9 +1479,7 @@ test("workspaces, contextual actions and timed answer disclosure persist across 
 })
 
 test("title actions, preferences navigation and archive management keep workspaces and individual archives independent",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:840}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:840}})
   page.setDefaultTimeout(4000)
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -1134,14 +1531,13 @@ test("title actions, preferences navigation and archive management keep workspac
   const search=page.getByLabel("搜索设置")
   await snap("settings-home")
   assert.doesNotMatch(await nav.innerText(),/扩展管理|智能体|钩子|移动端|云端/)
-  assert.ok(await button("远程设备",nav).isDisabled())
+  assert.equal(await nav.locator("button:disabled").count(),0)
   await search.fill("扩展管理")
   await nav.getByText("没有匹配的设置").waitFor()
   await search.fill("SSH")
-  assert.ok(await button("SSH 服务器",nav).isDisabled())
+  assert.ok(await button("SSH 服务器",nav).isEnabled())
   await search.press("Enter")
-  assert.equal(await page.locator(".pref-content h1").innerText(),"常规")
-  await search.press("Escape")
+  assert.equal(await page.locator(".pref-content h1").innerText(),"SSH 服务器")
   await click("快捷键",nav)
   await snap("shortcuts")
   await page.getByRole("combobox",{name:"发送消息"}).click()
@@ -1199,9 +1595,7 @@ test("title actions, preferences navigation and archive management keep workspac
 })
 
 test("monitor switches from blue prefill to green generation and clears the phase on idle",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1500,height:940}})
+  const page=await newTestPage(t,{viewport:{width:1500,height:940}})
   page.setDefaultTimeout(4500)
   await page.clock.install()
   await page.addInitScript(mock)
@@ -1241,9 +1635,7 @@ test("monitor switches from blue prefill to green generation and clears the phas
 })
 
 test("compact search and time-stamped sample inspection across all monitor charts",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:810}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:810}})
   page.setDefaultTimeout(4500)
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -1345,10 +1737,109 @@ test("compact search and time-stamped sample inspection across all monitor chart
   assert.deepEqual(errors,[])
 })
 
+test("legacy compaction defaults migrate once without overwriting custom percentages or disabled mode",async t=>{
+  const page=await newTestPage(t)
+  page.setDefaultTimeout(4000)
+  await page.addInitScript(mock)
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  const key="prism.preferences.v1"
+  const read=()=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key)
+  const settings=page.getByRole("button",{name:"设置",exact:true})
+  await settings.waitFor()
+  for(const [saved,expected] of [
+    [{threshold:80,headroom:12.5},90],
+    [{threshold:93,headroom:50},93],
+    [{threshold:80},80],
+    [{threshold:56,headroom:20,autoCompact:false},56],
+    [{threshold:105},90]]){
+    await page.evaluate(({key,saved})=>localStorage.setItem(key,JSON.stringify(saved)),{key,saved})
+    await page.reload()
+    await settings.click()
+    const enabled=saved.autoCompact!==false
+    const slider=page.getByRole("slider",{name:"自动压缩触发比例"})
+    if(enabled)assert.equal(await slider.inputValue(),String(expected))
+    else assert.equal(await slider.count(),0)
+    const stored=await read()
+    assert.equal(stored.autoCompact,enabled)
+    assert.equal(stored.threshold,expected)
+    assert.ok(!("headroom" in stored))
+  }
+})
+
+test("context thresholds and markers inside a tool sequence survive folding, retry and reopening",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1264,height:820}})
+  page.setDefaultTimeout(5500)
+  const click=name=>page.getByRole("button",{name,exact:true}).click()
+  await page.addInitScript(()=>{window.streamTest=true})
+  await page.addInitScript(mock)
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await click("加载模型")
+  await page.locator(".send[aria-label=发送]").waitFor()
+  await click("设置")
+  const info=page.locator(".compaction-info")
+  const ratio=page.getByRole("slider",{name:"自动压缩触发比例"})
+  assert.equal(await page.locator(".compaction-row").count(),1)
+  assert.equal(await page.getByRole("slider",{name:"额外预留"}).count(),0)
+  assert.equal(await ratio.inputValue(),"90")
+  assert.match(await info.innerText(),/235,930 \/ 262,144/)
+  for(const percent of [10,55,80,87,88,95,99]){
+    await ratio.fill(String(percent))
+    assert.ok((await info.innerText()).includes(Math.ceil(262144*percent/100).toLocaleString("en-US")+" / 262,144"))
+  }
+  await page.locator(".pref-group").filter({has:ratio}).getByRole("button",{name:"恢复默认"}).click()
+  assert.equal(await ratio.inputValue(),"90")
+  assert.match(await info.innerText(),/235,930 \/ 262,144/)
+  if(process.env.PRISM_THRESHOLD_CHECK)await info.locator("..").screenshot({path:process.env.PRISM_THRESHOLD_CHECK})
+  await click("返回应用")
+  await page.locator(".usage").click()
+  assert.match(await page.locator(".context-threshold").innerText(),/235,930/)
+  await page.keyboard.press("Escape")
+  const answer=async text=>{
+    await page.evaluate(text=>{window.stream("delta",{turn:1,text,reason:""});window.finish()},text)
+    await page.locator(".send.stop").waitFor({state:"detached"})
+  }
+  for(let i=0;i<3;i++){
+    await page.getByLabel("消息",{exact:true}).fill("检查上下文"+i)
+    await click("发送")
+    await page.waitForFunction(n=>window.calls.length===n,i+1)
+    if(i<2)await answer("早期回复"+i)
+  }
+  assert.deepEqual(await page.evaluate(()=>window.calls.at(-1).compression),{enabled:true,thresholdRatio:.9})
+  await page.evaluate(()=>{
+    window.stream("tool",{id:"a",name:"calculate",input:"1+2",state:"done",info:"3"})
+    window.stream("compressing",true)
+  })
+  const marker=page.locator(".context-marker")
+  assert.equal(await marker.count(),0)
+  await page.evaluate(()=>{
+    const data={count:2,text:"过去的摘要",input:235940,threshold:235930}
+    window.stream("summarized",data)
+    window.stream("summarized",data)
+    window.stream("compressing",false)
+    window.stream("tool",{id:"b",name:"calculate",input:"2+2",state:"done",info:"4"})
+  })
+  await page.locator(".step + .context-marker + .step").waitFor()
+  assert.match(await marker.innerText(),/已自动压缩上下文.*输入 235,940 · 阈值 235,930/s)
+  await answer("完成核对。")
+  await marker.waitFor()
+  assert.equal(await marker.count(),1)
+  const disclosure=page.locator(".turn-trigger")
+  await disclosure.click()
+  await page.locator(".step + .context-marker + .step").waitFor()
+  if(process.env.PRISM_CONTEXT_CHECK)await page.locator(".thread").screenshot({path:process.env.PRISM_CONTEXT_CHECK})
+  await page.locator(".sidebar .new").click()
+  await click("检查上下文0")
+  await marker.waitFor()
+  assert.equal(await marker.count(),1)
+  await click("重新生成")
+  await page.waitForFunction(()=>window.calls.length===4)
+  assert.ok(await page.evaluate(()=>window.calls.at(-1).messages.every(m=>!("contextChanges" in m))))
+  await answer("再次完成。")
+  assert.equal(await marker.count(),1)
+})
+
 test("turn previews, model marks and resumable per-chat context",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4500)
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -1431,17 +1922,21 @@ test("turn previews, model marks and resumable per-chat context",async t=>{
   await button("压缩上下文").click()
   await page.keyboard.press("Escape")
   assert.equal(await page.evaluate(()=>window.compact),undefined)
+  assert.equal(await page.locator(".context-marker").count(),0)
   await usage.click()
   await button("压缩上下文").click()
   await button("压缩").click()
   await page.waitForFunction(()=>window.compact)
   assert.equal(await page.evaluate(()=>window.compact.messages.length),118)
+  await page.locator(".reply:last-child footer + .context-marker").waitFor()
+  assert.match(await page.locator(".context-marker").innerText(),/已手动压缩上下文 · 前 59 轮/)
   assert.equal(await ticks.count(),60)
   assert.equal(await usage.innerText(),"—")
   await page.locator(".sidebar .new").click()
   await button(title).click()
   await usage.click()
   await page.locator(".context-card details summary").click()
+  assert.equal(await page.locator(".context-marker").count(),1)
   await page.getByText("早期对话的简短摘要").waitFor()
   await page.keyboard.press("Escape")
   const input=page.getByLabel("消息",{exact:true})
@@ -1451,17 +1946,18 @@ test("turn previews, model marks and resumable per-chat context",async t=>{
   assert.deepEqual(await page.evaluate(()=>window.calls[0].messages.map(m=>m.text.slice(0,8)).slice(1,3)),["早期对话的简短摘","第 60 个问题"])
   await usage.click()
   await button("恢复原文").click()
+  await page.locator(".context-marker").getByText("已恢复完整上下文").waitFor()
+  assert.equal(await page.locator(".context-marker").count(),2)
   await input.fill("完整记录")
   await input.press("Enter")
   await button("拒绝").click()
   assert.equal(await page.evaluate(()=>window.calls.at(-1).messages.length),123)
+  assert.ok(await page.evaluate(()=>window.calls.at(-1).messages.every(m=>!("contextChanges" in m))))
   assert.deepEqual(errors,[])
 })
 
 test("workspace tools, saved order, folder picker and appearance",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4800)
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -1551,9 +2047,7 @@ test("workspace tools, saved order, folder picker and appearance",async t=>{
 })
 
 test("API configuration, canonical ID, exact blue and stationary composer",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(5000)
   await page.addInitScript(mock)
   await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
@@ -1606,9 +2100,7 @@ test("API configuration, canonical ID, exact blue and stationary composer",async
 })
 
 test("sidebar follows selected model, handles long names, and keeps the workspace footer separate",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(5000)
   await page.addInitScript(mock)
   await page.addInitScript(()=>{window.pickerFixture=true})
@@ -1671,9 +2163,7 @@ test("sidebar follows selected model, handles long names, and keeps the workspac
 })
 
 test("New chat resumes unsent drafts and keeps project drafts separate until cleared or sent",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4200)
   await page.addInitScript(()=>{
     window.manual=true
@@ -1751,9 +2241,7 @@ test("New chat resumes unsent drafts and keeps project drafts separate until cle
 })
 
 test("switch workspace before the first prompt only, search folders and keep drafts",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4200)
   await page.addInitScript(()=>{
     window.workspaces={
@@ -1804,6 +2292,8 @@ test("switch workspace before the first prompt only, search folders and keep dra
   await page.getByRole("button",{name:"加载模型",exact:true}).click()
   await page.locator(".send[aria-label=发送]").click()
   await page.locator(".reply").first().waitFor()
+  await page.waitForFunction(()=>Boolean(window.savedWorkspaceAtChat&&window.chosenFolders[0]===
+    window.fixture.settings.projects[window.savedWorkspaceAtChat]?.details?.folders[0]))
   assert.equal(await picker.count(),0)
   await workspace.hover()
   assert.ok(await workspace.evaluate(el=>[el,el.querySelector("svg"),el.querySelector("span")].every(item=>getComputedStyle(item).cursor==="not-allowed")))
@@ -1842,9 +2332,7 @@ test("switch workspace before the first prompt only, search folders and keep dra
 })
 
 test("choose installed quantizations by source, reload with context and fold catalog sources",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4300)
   await page.addInitScript(mock)
   await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
@@ -1952,9 +2440,7 @@ test("choose installed quantizations by source, reload with context and fold cat
 })
 
 test("download location and free space gate each install, including a change after confirmation",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4000)
   await page.addInitScript(mock)
   await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
@@ -1997,12 +2483,25 @@ test("download location and free space gate each install, including a change aft
   assert.deepEqual(await page.evaluate(()=>window.download.storage),{folder:"D:\\AI\\models",state:"low",requiredBytes:20e9})
 })
 
-test("installed engine management confirms exact selections and lists all family versions",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+test("only an explicit update request restores the exact previously loaded local model and context",async t=>{
+  const page=await newTestPage(t)
   page.setDefaultTimeout(4000)
   await page.addInitScript(mock)
+  await page.addInitScript(()=>{window.modelOrderFixture=status=>{
+    const m=status.models[0]
+    m.ready=true
+    window.updateResume={id:m.id,context:262144}
+  }})
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.waitForFunction(()=>!!window.lastLoad)
+  assert.deepEqual(await page.evaluate(()=>[window.lastLoad.id===window.updateResume.id,window.lastLoad.context,window.lastLoad.expected,window.calls.length]),[true,262144,[],0])
+})
+
+test("installed engine management confirms exact selections and lists all family versions",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
+  page.setDefaultTimeout(4000)
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{window.modelOrderFixture=status=>{status.control="0.1.95"}})
   await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
   await page.evaluate(()=>{
     const v={folder:"new",version:"2",backend:"cuda",active:true,newest:true,bytes:524288000}
@@ -2014,6 +2513,8 @@ test("installed engine management confirms exact selections and lists all family
   await click("引擎与更新",page.locator(".pref-list"))
   await page.locator(".engine-version").first().waitFor()
   assert.equal(await page.locator(".engine-version").count(),3)
+  assert.match(await page.locator(".pref-field").filter({hasText:"Strata Control"}).innerText(),/0\.1\.95/)
+  assert.match(await page.locator(".pref-field").filter({hasText:"通用引擎"}).innerText(),/0\.1\.94/)
   assert.equal(await page.locator(".engine-default").count(),2)
   const dialog=page.getByRole("dialog")
   await click("移除 Qwen 1")
@@ -2027,10 +2528,254 @@ test("installed engine management confirms exact selections and lists all family
   }
 })
 
+test("refreshed model defaults follow Control while explicit settings and the selected context survive",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1250,height:900}})
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{
+    const id="nemochonk-chips-ultra"
+    localStorage.setItem("prism.expert","1")
+    localStorage.setItem("prism.loaded-options",JSON.stringify({[id]:{temperature:0,old_setting:true}}))
+    window.modelOrderFixture=s=>{
+      const m=s.models.find(m=>m.id===id)
+      s.models=[m]
+      m.contexts=[131072,262144]
+      m.tuning={temperature:1,top_p:.95,ling_mtp:"auto",resourceProfile:"performance",vision:true}
+      m.draft={name:"DMTP-5",enabled:false,ready:false}
+    }
+  })
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  const button=(name,where=page)=>where.getByRole("button",{name,exact:true})
+  await button("设置").click()
+  await button("模型",page.locator(".pref-list")).click()
+  const combo=name=>page.getByRole("combobox",{name,exact:true})
+  const draft=combo("预测草稿")
+  assert.equal(await draft.innerText(),"自动（关闭）")
+  const download=page.getByText("加载模型时将自动下载 DMTP-5 草稿文件。")
+  assert.equal(await download.count(),0)
+  await draft.click()
+  await page.getByRole("option",{name:"开启",exact:true}).click()
+  await download.waitFor()
+  await draft.click()
+  await page.getByRole("option",{name:"自动（关闭）",exact:true}).click()
+  await download.waitFor({state:"hidden"})
+  const top=page.getByLabel("Top P",{exact:true}),temp=page.getByLabel("温度",{exact:true})
+  assert.equal(await temp.inputValue(),"0")
+  await combo("对话上下文").click()
+  await page.getByRole("option",{name:"128K"}).click()
+  await page.evaluate(()=>{
+    const m=window.fixture.status.models[0]
+    m.draft.enabled=true
+    m.tuning.temperature=.7
+    m.tuning.top_p=.8
+  })
+  await page.keyboard.press("Control+r")
+  await download.waitFor()
+  assert.equal(await draft.innerText(),"自动（DMTP-5）")
+  assert.equal(await top.inputValue(),"0.8")
+  assert.equal(await temp.inputValue(),"0")
+  assert.equal(await combo("对话上下文").innerText(),"128K")
+  await page.evaluate(()=>window.fixture.status.models[0].draft.ready=true)
+  await page.keyboard.press("Control+r")
+  await download.waitFor({state:"hidden"})
+  assert.equal(await draft.innerText(),"自动（DMTP-5）")
+  await button("加载模型",page.locator(".model-form")).click()
+  await page.waitForFunction(()=>window.lastLoad)
+  assert.deepEqual(await page.evaluate(()=>window.lastLoad.tuning),{temperature:0})
+  assert.equal(await page.evaluate(()=>window.lastLoad.context),131072)
+  await button("重置设置",page.locator(".model-form")).click()
+  assert.equal(await temp.inputValue(),"0.7")
+})
+
+test("Glimmer names the automatic DFlash-2 download and hides it when drafting is off",async t=>{
+  const page=await newTestPage(t)
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{window.modelOrderFixture=s=>{
+    const m=s.models.find(m=>m.id.startsWith("glimmer"))
+    s.models=[m]
+    m.tuning={ling_mtp:"auto"}
+    m.draft={name:"DFlash-2",enabled:true,ready:false,bytes:730000000}
+  }})
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.locator(".sidebar-model").click()
+  const draft=page.getByRole("combobox",{name:"预测草稿"})
+  const download=page.getByText("加载模型时将自动下载 DFlash-2 草稿文件（约 0.73 GB）。")
+  await download.waitFor()
+  assert.equal(await draft.innerText(),"自动（DFlash-2）")
+  assert.equal(await page.evaluate(()=>window.lastLoad),undefined)
+  await draft.click()
+  await page.getByRole("option",{name:"关闭",exact:true}).click()
+  await download.waitFor({state:"hidden"})
+  await page.getByRole("button",{name:"加载模型",exact:true}).click()
+  await page.waitForFunction(()=>window.lastLoad)
+  assert.deepEqual(await page.evaluate(()=>window.lastLoad.tuning),{ling_mtp:"off"})
+})
+
+test("engine updates stay inline, follow the current download and offer one restart for the installed Control",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1264,height:890}})
+  page.setDefaultTimeout(5500)
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{window.modelOrderFixture=status=>{status.control="0.1.95"}})
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.evaluate(()=>{
+    const v={folder:"cuda",version:"0.1.94",backend:"cuda",active:true,newest:true,bytes:524288000}
+    window.library={families:[{id:"qwen",title:"Qwen",versions:[v]},
+      {id:"shape:nemochonk",title:"nemochonk",versions:[{...v},{...v,folder:"old",version:"0.1.93",active:false,newest:false,canRemove:true}]},
+      {id:"shape:glimmer",title:"glimmer",versions:[{...v}]}],total:4*v.bytes,serving:false}
+    const next={state:"available",installed:v.version,offered:"0.1.96",size:67108864}
+    window.updateRows=[{...next,id:"control",installed:"0.1.95"},{...next,id:"engine",family:"qwen"},
+      {...next,id:"strata-nemochonk",title:"NemoChonk Nano",family:"shape:nemochonk"},
+      {...next,id:"strata-glimmer",family:"shape:glimmer",state:"current",offered:v.version}]
+  })
+  const click=(name,parent=page)=>parent.getByRole("button",{name,exact:true}).click()
+  const dialog=page.getByRole("dialog")
+  await click("设置")
+  await click("引擎与更新",page.locator(".pref-list"))
+  await click("检查更新")
+  const control=page.locator(".pref-field").filter({hasText:"Strata Control"})
+  const general=page.locator(".pref-field").filter({hasText:"通用引擎"})
+  const family=name=>page.locator(".engine-group").filter({hasText:name})
+  const qwen=family("Qwen"),nemo=family("nemochonk")
+  await nemo.getByText("→ 0.1.96").waitFor()
+  assert.equal(await page.getByText("检查结果",{exact:true}).count(),0)
+  assert.match(await control.innerText(),/0\.1\.95 → 0\.1\.96/)
+  for(const row of [general,qwen,nemo])assert.match(await row.innerText(),/0\.1\.94 → 0\.1\.96/)
+  assert.equal(await nemo.locator(".update-target").count(),1)
+  assert.equal(await family("glimmer").locator(".update-target").count(),0)
+  await click("安装更新")
+  assert.equal(await dialog.locator("dt").count(),3)
+  await click("取消",dialog)
+  assert.equal(await page.evaluate(()=>window.fixture.status.jobs.length),0)
+  await click("安装更新")
+  await click("安装更新",dialog)
+  await control.getByText("等待更新").waitFor()
+  await page.evaluate(()=>Object.assign(window.fixture.status.jobs[0].updates[0],{phase:"download",percent:31}))
+  await control.locator('progress[value="31"]').waitFor()
+  assert.equal(await page.locator(".pref-content .job").count(),0)
+  await page.evaluate(()=>{
+    const rows=window.fixture.status.jobs[0].updates
+    rows[0].phase="done"
+    window.fixture.status.control="0.1.96"
+    window.fixture.status.controlRestart=true
+    Object.assign(rows[1],{phase:"download",percent:48})
+  })
+  await general.locator('progress[value="48"]').waitFor()
+  assert.doesNotMatch(await control.innerText(),/0\.1\.95/)
+  assert.equal(await dialog.count(),0)
+  assert.equal(await qwen.locator('progress[value="48"]').count(),1)
+  assert.equal(await control.locator("progress").count(),0)
+  assert.equal(await nemo.locator("progress").count(),0)
+  await page.evaluate(()=>{
+    const rows=window.fixture.status.jobs[0].updates
+    rows[1].phase="done"
+    Object.assign(rows[2],{phase:"download",percent:72})
+  })
+  await nemo.locator('progress[value="72"]').waitFor()
+  await click("返回应用")
+  await click("设置")
+  await click("引擎与更新",page.locator(".pref-list"))
+  await nemo.locator('progress[value="72"]').waitFor()
+  await page.setViewportSize({width:680,height:660})
+  assert.equal(await page.locator(".pref-scroll").evaluate(el=>el.scrollWidth<=el.clientWidth),true)
+  await page.evaluate(()=>{
+    const s=window.fixture.status
+    s.control=s.engine="0.1.96";s.controlRestart=true
+    for(const row of s.jobs[0].updates)if(row.state==="available"){row.state="updated";delete row.phase}
+    for(const {versions} of window.library.families.slice(0,2)){
+      const v=versions[0];v.active=v.newest=false
+      versions.unshift({...v,active:true,newest:true,version:"0.1.96",folder:"new"})
+    }
+    s.jobs[0].state="done"
+  })
+  await dialog.getByText(/控制组件 0\.1\.96 已安装/).waitFor()
+  await click("稍后重启",dialog)
+  assert.equal(await page.evaluate(()=>window.restarts),undefined)
+  assert.match(await control.innerText(),/0\.1\.96/)
+  assert.doesNotMatch(await control.innerText(),/0\.1\.95/)
+  await control.getByText("重启后生效").waitFor()
+  await nemo.locator(".engine-version").first().getByText("已更新").waitFor()
+  assert.equal(await page.locator(".update-target").count(),0)
+  assert.equal(await page.locator(".pref-content .update-version progress").count(),0)
+  assert.equal(await page.getByRole("button",{name:"安装更新"}).count(),0)
+  await page.evaluate(()=>{window.updateRows=[{id:"control",state:"current",installed:"0.1.96",offered:"0.1.96"}]})
+  await page.keyboard.press("Control+r")
+  await page.waitForFunction(()=>window.refreshes>0)
+  assert.equal(await dialog.count(),0)
+  assert.equal(await nemo.locator(".update-status").count(),0)
+  await click("重启 Prism")
+  await click("立即重启",dialog)
+  await page.waitForFunction(()=>window.restarts===1)
+})
+
+test("deleting one engine keeps that row busy through refresh, and an error restores its actions",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1100,height:800}})
+  page.setDefaultTimeout(4500)
+  await page.addInitScript(mock)
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.evaluate(()=>{
+    const v={folder:"new",version:"0.1.96",backend:"cuda",active:true,newest:true,bytes:524288000}
+    window.library={families:["qwen","shape:nemochonk"].map(id=>({id,title:id,versions:[
+      v,{...v,folder:"old",version:"0.1.94",active:false,newest:false,canUse:true,canRemove:true}
+    ]})),total:4*v.bytes,serving:false}
+    window.delayRemove=true
+  })
+  const click=(name,parent=page)=>parent.getByRole("button",{name,exact:true}).click()
+  await click("设置")
+  await click("引擎与更新",page.locator(".pref-list"))
+  const remove=async name=>{
+    await click("移除 "+name+" 0.1.94")
+    await click("移除",page.getByRole("dialog"))
+    await page.locator(".engine-group").filter({hasText:name}).getByText("正在删除…").waitFor()
+    assert.equal(await page.getByText("正在删除…").count(),1)
+  }
+  await remove("shape:nemochonk")
+  await page.evaluate(()=>{window.delayEngines=true;window.removed()})
+  await page.waitForFunction(()=>!!window.showEngines)
+  assert.equal(await page.getByText("正在删除…").count(),1)
+  await page.evaluate(()=>{window.library.total-=window.library.families[1].versions.pop().bytes;window.showEngines()})
+  await page.getByText("正在删除…").waitFor({state:"hidden"})
+  assert.equal(await page.locator(".engine-version").count(),3)
+  assert.match(await page.locator(".engine-total").innerText(),/3 个版本/)
+  await remove("qwen")
+  await page.evaluate(()=>window.removed("文件正在使用"))
+  await page.getByText("文件正在使用").waitFor()
+  await page.getByText("正在删除…").waitFor({state:"hidden"})
+  assert.equal(await page.getByRole("button",{name:"移除 qwen 0.1.94"}).isEnabled(),true)
+})
+
+test("an engine-only install respects the loaded-model guard and needs no Control restart",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1100,height:800}})
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{
+    window.modelOrderFixture=s=>{s.engine="";s.instances=[{id:"a",model:s.models[0].id,status:"ready"}]}
+    window.updateRows=[{id:"engine",family:"qwen",state:"install",installed:"",offered:"0.1.96",size:1024}]
+  })
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  const button=name=>page.getByRole("button",{name,exact:true})
+  await button("设置").click()
+  await button("引擎与更新").click()
+  await button("检查更新").click()
+  await page.getByText("请先卸载运行中的模型。").waitFor()
+  assert.ok(await button("安装更新").isDisabled())
+  assert.match(await page.locator(".pref-field").filter({hasText:"通用引擎"}).innerText(),/未安装 → 0\.1\.96/)
+  await page.evaluate(()=>{window.fixture.status.instances=[]})
+  await page.keyboard.press("Control+r")
+  await button("安装更新").click()
+  await page.getByRole("dialog").getByRole("button",{name:"安装更新"}).click()
+  await page.getByText("等待更新").waitFor()
+  await page.evaluate(()=>{
+    const s=window.fixture.status
+    s.engine="0.1.96";s.jobs[0].updates[0].state="updated";s.jobs[0].state="done"
+  })
+  await page.getByText("更新完成",{exact:true}).waitFor()
+  assert.equal(await page.getByRole("dialog").count(),0)
+  assert.equal(await button("重启 Prism").count(),0)
+})
+
 test("new chats remember explicit effort per local and custom model, even after reopening an older chat",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4000)
   await page.addInitScript(()=>{
     window.manual=true
@@ -2098,9 +2843,7 @@ test("new chats remember explicit effort per local and custom model, even after 
 })
 
 test("custom connections, scoped sliders, automatic summaries and individual effort profiles",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4000)
   await page.addInitScript(mock)
   await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
@@ -2199,8 +2942,7 @@ test("custom connections, scoped sliders, automatic summaries and individual eff
   assert.equal(await slider.getAttribute("aria-valuetext"),"16K")
   await page.keyboard.press("Escape")
   await click("设置")
-  await page.getByRole("slider",{name:"触发比例"}).fill("55")
-  await page.getByRole("slider",{name:"额外预留"}).fill("15")
+  await page.getByRole("slider",{name:"自动压缩触发比例"}).fill("55")
   await page.locator(".compaction-info").scrollIntoViewIfNeeded()
   if(await page.locator(".toast").isVisible())await page.locator(".toast").click()
   await snap("compaction")
@@ -2219,9 +2961,11 @@ test("custom connections, scoped sliders, automatic summaries and individual eff
   assert.equal(request.contextLimit,limit)
   assert.equal(request.effort,"high")
   assert.equal(await page.locator(".reply-stats>span").last().textContent(),"创作助手（高） · 10.0 词元/秒 · 共 44 词元")
-  assert.deepEqual(request.compression,{enabled:true,thresholdRatio:.55,headroomFraction:.15})
+  assert.deepEqual(request.compression,{enabled:true,thresholdRatio:.55})
   assert.equal(request.messages[1].text,"前一轮保留的摘要")
   assert.equal(request.summaryCount,2)
+  assert.match(await page.locator(".reply").nth(2).locator(".context-marker").innerText(),/已自动压缩上下文 · 前 1 轮/)
+  assert.equal(await page.locator(".context-marker").count(),1)
   await page.locator(".usage").click()
   await page.locator(".context-card details").waitFor()
   await click("恢复原文")
@@ -2236,9 +2980,7 @@ test("custom connections, scoped sliders, automatic summaries and individual eff
 })
 
 test("context control uses only the loaded model's presets, caps and sends the selected value",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4000)
   await page.addInitScript(mock)
   await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
@@ -2297,9 +3039,7 @@ test("context control uses only the loaded model's presets, caps and sends the s
 })
 
 test("closing an untouched model is immediate, edits require consent and survive cancelled dismissal",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4500)
   await page.addInitScript(mock)
   await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
@@ -2367,9 +3107,7 @@ test("closing an untouched model is immediate, edits require consent and survive
 })
 
 test("manage local API keys shared across protocols, preserve secrets on rename and guard destructive changes",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:940}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:940}})
   page.setDefaultTimeout(4500)
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -2466,9 +3204,7 @@ test("manage local API keys shared across protocols, preserve secrets on rename 
 })
 
 test("interface language covers settings, chat and native frame and preserves personal text",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:820}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:820}})
   page.setDefaultTimeout(4100)
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
@@ -2491,7 +3227,7 @@ test("interface language covers settings, chat and native frame and preserves pe
   await change("界面语言","English")
   await page.waitForFunction(()=>document.documentElement.lang==="en"&&window.frameConfig?.language==="en")
   await snap("settings-en")
-  const pages=["General","Keyboard shortcuts","Appearance","Tools & permissions","Web search","Models","Model library","Engines & updates","Local API","Archived"]
+  const pages=["General","Keyboard shortcuts","Appearance","Voice","Tools & permissions","Task runs","Computer use","Built-in browser","SSH servers","Git","Worktrees","Code security","Experimental features","Custom instructions","Memory","Import data","Web search","Models","Model library","Engines & updates","Local API","Archived"]
   for(const name of pages){
     await nav.getByRole("button",{name,exact:true}).click()
     await page.locator(".pref-content h1").getByText(name,{exact:true}).waitFor()
@@ -2516,10 +3252,62 @@ test("interface language covers settings, chat and native frame and preserves pe
   assert.deepEqual(errors,[])
 })
 
+test("context follows the first prompt, streaming output, tool follow-ups and authoritative final usage",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
+  page.setDefaultTimeout(4500)
+  await page.addInitScript(()=>{window.streamTest=true})
+  await page.addInitScript(mock)
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.getByRole("button",{name:"加载模型",exact:true}).click()
+  await page.locator(".send[aria-label=发送]").waitFor()
+  const input=page.getByLabel("消息",{exact:true})
+  const usage=page.locator(".usage")
+  const card=page.locator(".context-card")
+  const model=await page.evaluate(()=>window.fixture.status.models[0].id)
+  const count=(input,output,estimated=false)=>({model,input,output,used:input+output,limit:262144,estimated})
+  const report=payload=>page.evaluate(v=>window.stream("context",v),payload)
+  const row=key=>card.locator(".context-row."+key+" span")
+  await input.fill("第一轮")
+  await input.press("Enter")
+  await page.waitForFunction(()=>!!window.stream)
+  await report(count(1400,0))
+  await usage.click()
+  assert.equal(await usage.innerText(),"<1%")
+  assert.equal(await row("input").innerText(),"1,400")
+  assert.equal(await row("output").innerText(),"0")
+  await page.evaluate(()=>window.stream("delta",{turn:0,text:"",reason:"推理中"}))
+  await report(count(1400,92,true))
+  await card.getByText(/估算值/).waitFor()
+  assert.equal(await row("remaining").innerText(),"260,652")
+  await page.evaluate(()=>window.stream("tool",{id:"1",name:"calculate",input:"12*3",info:"36",state:"done"}))
+  await report(count(1396,86))
+  assert.equal(await row("output").innerText(),"86")
+  await report(count(3200,0))
+  assert.equal(await row("output").innerText(),"0")
+  assert.match(await card.innerText(),/3,200 \/ 262,144/)
+  await page.evaluate(()=>window.stream("delta",{turn:1,text:"结果是 36。",reason:""}))
+  await report(count(3200,12,true))
+  assert.equal(await row("remaining").innerText(),"258,932")
+  await page.evaluate(context=>window.finish(undefined,{context,total:4720}),{...count(3210,8),cached:900})
+  await card.getByText("其中已复用").waitFor()
+  assert.match(await card.innerText(),/3,218 \/ 262,144/)
+  assert.equal(await row("remaining").innerText(),"258,926")
+  assert.doesNotMatch(await card.innerText(),/估算值/)
+  await page.keyboard.press("Escape")
+  await input.fill("第二轮")
+  await input.press("Enter")
+  await page.waitForFunction(()=>window.calls.length===2)
+  await report(count(5400,0))
+  await usage.click()
+  assert.equal(await row("input").innerText(),"5,400")
+  await page.evaluate(()=>window.finish("已中断"))
+  await usage.waitFor({state:"detached"})
+  await page.locator(".sidebar .new").click()
+  assert.equal(await usage.innerText(),"0%")
+})
+
 test("model switches hide stale context until actual usage arrives and preserve Strata titles verbatim",async t=>{
-  const browser=await chromium.launch({channel:process.env.PRISM_BROWSER||"chrome",headless:true})
-  t.after(()=>browser.close())
-  const page=await browser.newPage({viewport:{width:1264,height:800}})
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
   page.setDefaultTimeout(4000)
   await page.addInitScript(mock)
   await page.addInitScript(()=>{
@@ -2559,11 +3347,964 @@ test("model switches hide stale context until actual usage arrives and preserve 
   await input.fill("继续")
   await input.press("Enter")
   await page.waitForFunction(()=>window.calls.length===1)
-  assert.equal(await usage.count(),0)
+  assert.equal(await usage.innerText(),"核算中")
   await page.evaluate(()=>window.finish())
   await usage.click()
   assert.match(await page.locator(".context-card").innerText(),/44 \/ 262,144/)
   await page.keyboard.press("Escape")
   await page.locator(".sidebar .new").click()
   assert.equal(await usage.innerText(),"0%")
+})
+
+test("settings share icons and run native actions only on explicit user requests",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1000,height:750}})
+  page.setDefaultTimeout(4500)
+  const errors=[];page.on("pageerror",e=>errors.push(e.message))
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{
+    window.workspaces={demo:{name:"Demo",details:{icon:"coffee",color:"blue",folders:["D:\\Docs"]}}}
+  })
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  const nav=page.locator(".pref-list"),content=page.locator(".pref-content")
+  const button=(name,where=content)=>where.getByRole("button",{name,exact:true})
+  const go=name=>button(name,nav).click()
+  await button("切换工作区",page).click()
+  await page.getByRole("menuitemradio",{name:"Demo"}).click()
+  await button("设置",page).click()
+  assert.equal(await nav.locator("button:disabled").count(),0)
+  for(const section of ["语音","数据导入","自定义指令","记忆","实验功能","内置浏览器","电脑操控","代码安全","Git","Worktrees"]){
+    await go(section)
+    const icon=await nav.locator("[aria-current] svg").evaluate(el=>el.classList[1])
+    await content.locator("svg."+icon+":visible").first().waitFor()
+  }
+  assert.ok(await page.evaluate(()=>!window.windowAction&&!window.connect&&!window.webPage&&!window.projectJob&&!window.spoken))
+  await go("语音")
+  await button("试听").click()
+  assert.match(await page.evaluate(()=>window.spoken.text),/Prism/)
+  await button("停止朗读").click()
+  assert.equal(await page.evaluate(()=>window.spoken),null)
+  await go("电脑操控")
+  const computer=content.getByRole("switch",{name:"允许模型操控电脑"})
+  assert.equal(await computer.getAttribute("aria-checked"),"false")
+  await computer.click()
+  assert.equal(await page.evaluate(()=>window.fixture.settings.computerUse),true)
+  assert.equal(await computer.getAttribute("aria-checked"),"true")
+  await button("最小化").click()
+  assert.deepEqual(await page.evaluate(()=>window.windowAction),{id:"one",action:"minimize"})
+  await go("内置浏览器")
+  await content.getByRole("combobox",{name:"网页链接打开方式"}).click()
+  await page.getByRole("option",{name:"Prism 内置浏览器"}).click()
+  await button("打开网页").click()
+  await content.getByLabel("网页地址").fill("https://example.org/")
+  await button("打开").click()
+  assert.ok(await page.evaluate(()=>window.fixture.settings.builtInBrowser&&window.webPage==="https://example.org/"))
+  for(const [name,port] of [["SSH 服务器",22]]){
+    await go(name)
+    assert.equal(await content.getByLabel("端口",{exact:true}).inputValue(),String(port))
+    await content.getByLabel("名称",{exact:true}).fill("Demo")
+    await content.getByLabel("主机名或 IP 地址").fill("demo.example.org")
+    if(port===22)await content.getByLabel("用户名").fill("test")
+    await button("保存").click()
+    await button("编辑").click()
+    await content.getByLabel("名称",{exact:true}).fill("Edited")
+    await button("保存").click()
+    await content.getByText("Edited",{exact:true}).waitFor()
+    assert.equal(await page.evaluate(()=>window.profiles.length),1)
+    await button("发起连接").click()
+    assert.ok(await page.evaluate(()=>window.profiles[0].id===window.connect.id))
+    await button("移除").click()
+    await page.locator("dialog .dialog-accept").click()
+    await content.getByLabel("主机名或 IP 地址").waitFor()
+    assert.equal(await page.evaluate(()=>window.profiles.length),0)
+  }
+  await go("工具与授权")
+  await button("添加连接").click()
+  await content.getByLabel("连接名称").fill("local-mcp")
+  await content.getByLabel("服务地址").fill("http://127.0.0.1:8808/mcp")
+  await content.locator(".tool-link input[type=password]").fill("do-not-show")
+  await content.locator(".tool-link button[type=submit]").click()
+  await content.getByText("local-mcp",{exact:true}).waitFor()
+  assert.doesNotMatch(await content.innerText(),/do-not-show/)
+  await button("移除 local-mcp").click()
+  await page.locator("dialog .dialog-accept").click()
+  await content.getByText("可连接 MCP 服务器",{exact:false}).waitFor()
+  await button("添加连接").click()
+  await content.getByRole("combobox",{name:"服务类型"}).click()
+  await page.getByRole("option",{name:"HTTP 认证"}).click()
+  await content.getByLabel("连接名称").fill("api-fixture")
+  await content.getByLabel("服务地址").fill("https://example.org")
+  await content.getByLabel("请求头的值").fill("Bearer dummy")
+  await content.getByRole("combobox",{name:"认证请求头"}).click()
+  await page.getByRole("option",{name:"X-API-Key"}).click()
+  assert.equal(await content.getByLabel("请求头的值").inputValue(),"")
+  await content.getByLabel("请求头的值").fill("do-not-show")
+  await content.locator(".tool-link button[type=submit]").click()
+  await content.getByText("api-fixture",{exact:true}).waitFor()
+  assert.doesNotMatch(await content.innerText(),/do-not-show/)
+  await go("任务运行")
+  assert.doesNotMatch(await nav.innerText(),/工作区索引|远程设备/)
+  assert.doesNotMatch(await content.innerText(),/PowerShell|工作区|命令/)
+  assert.deepEqual(await content.locator("h2:visible").allTextContents(),["主输入框","任务流","定时与后台任务"])
+  await go("代码安全")
+  await content.locator("summary").click()
+  await button("开始检查").click()
+  await content.getByText(".env",{exact:true}).waitFor()
+  await go("Git")
+  await content.locator("summary").click()
+  await button("仓库状态").click()
+  await content.getByText("OK status").waitFor()
+  await go("Worktrees")
+  await content.locator("summary").click()
+  await button("列出工作树").click()
+  await content.getByText("OK trees").waitFor()
+  assert.deepEqual(errors,[])
+})
+
+test("each tool keeps its own icon from approval through the reply and summary",async t=>{
+  const page=await newTestPage(t,{viewport:{width:1264,height:800}})
+  page.setDefaultTimeout(4000)
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{window.streamTest=true})
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  const click=name=>page.getByRole("button",{name,exact:true}).click()
+  await click("加载模型")
+  await page.locator(".send[aria-label=发送]").waitFor()
+  await click("展开摘要")
+  await page.getByLabel("消息",{exact:true}).fill("Test tools")
+  await click("发送")
+  await page.waitForFunction(()=>!!window.stream)
+  const icons={
+    workspace_list:"folder-open",workspace_read:"file-text",calculate:"calculator",
+    get_current_time:"clock-3",web_search:"globe",web_fetch:"book-open",
+    computer_tree:"list-tree",computer_click:"mouse-pointer-click",computer_type:"text-cursor-input",
+    computer_key:"keyboard",computer_scroll:"mouse",computer_pointer:"mouse-pointer-2",
+    computer_window:"app-window",computer_wait:"hourglass"
+  }
+  for(const [name,icon] of Object.entries(icons)){
+    const send=state=>page.evaluate(value=>window.stream("tool",value),{id:name,name,input:"test",state,info:"test",token:name})
+    await send("asking")
+    await page.locator(".permission .permit-top > .lucide-"+icon).waitFor()
+    assert.doesNotMatch(await page.locator(".permission").innerText(),/未知工具|computer_/)
+    await send("done")
+    await page.locator(".step summary > .lucide-"+icon).waitFor({state:"attached"})
+    await page.locator(".digest summary > .lucide-"+icon).waitFor({state:"attached"})
+  }
+  await page.evaluate(()=>window.finish())
+  assert.equal(await page.locator(".permission").count(),0)
+})
+
+async function goalFixture(t){
+  const page=await newTestPage(t,{viewport:{width:1152,height:780}})
+  const errors=[];page.on("pageerror",e=>errors.push(e.message))
+  t.after(()=>assert.deepEqual(errors,[]))
+  page.setDefaultTimeout(4500)
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{
+    window.streamTest=true
+    window.modelOrderFixture=(status)=>{status.instances=[{id:"one",model:status.models[0].id,api:status.models[0].id,status:"ready",context:16384}]}
+  })
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  await page.locator(".send[aria-label=发送]").waitFor()
+  const message=page.getByLabel("消息",{exact:true})
+  const button=(name,where=page)=>where.getByRole("button",{name,exact:true})
+  const command=async value=>{await message.fill(value);await message.press("Enter")}
+  const count=n=>page.waitForFunction(n=>window.calls.length===n,n)
+  const finish=async(text,decision,note="progress",question)=>{
+    await page.evaluate(({text,decision,note,question})=>{
+      if(text)window.delta(text)
+      const goal=window.calls.at(-1).goal
+      const completedRound=text&&decision&&goal?.state==="running"?goal.rounds+1:undefined
+      if(completedRound)window.stream("goalRoundCompleted",completedRound)
+      window.finish(null,{completedRound,review:decision?{decision,note}:undefined,question})
+    },{text,decision,note,question})
+  }
+  const saved=()=>page.evaluate(()=>window.lastSaved?.goal)
+  return {page,message,button,command,count,finish,saved}
+}
+test("send while running switches live between queue and non-interrupting steering, including goal rounds",async t=>{
+  const {page,button,message,command,count,finish,saved}=await goalFixture(t)
+  const setting=page.getByRole("combobox",{name:"运行中发送方式"})
+  async function settings(){
+    await button("设置").click()
+    await button("任务运行",page.locator(".pref-side")).click()
+    await setting.waitFor()
+  }
+  const back=()=>page.locator(".pref-side .back").click()
+  await command("初始请求")
+  await count(1)
+  await command("队列一")
+  await command("队列二")
+  await settings()
+  assert.equal(await setting.innerText(),"排队")
+  await setting.click()
+  await page.getByRole("option",{name:"立即插话",exact:true}).click()
+  await back()
+  assert.match(await message.getAttribute("placeholder"),/立即插话/)
+  await page.evaluate(()=>window.attachments=[{name:"priority.txt",text:"higher priority"}])
+  await button("添加附件").click()
+  await page.locator(".draft-file").waitFor()
+  await message.fill("优先处理")
+  await button("立即插话").click()
+  await page.locator(".steering .pending-send").waitFor()
+  const last=await page.evaluate(()=>window.steers[0])
+  assert.equal(last.text,"优先处理")
+  assert.equal(last.files[0].name,"priority.txt")
+  assert.deepEqual(await page.locator(".queued .grow").allTextContents(),["队列一","队列二"])
+  await page.evaluate(()=>window.deliver())
+  await finish("插话完成")
+  await count(2)
+  assert.equal(await page.evaluate(()=>window.calls[1].messages[0].files[0].name),"priority.txt")
+  assert.equal(await page.evaluate(()=>window.calls[1].messages.at(-1).text),"队列一")
+  await finish("已处理一")
+  await count(3)
+  assert.equal(await page.evaluate(()=>window.calls[2].messages.at(-1).text),"队列二")
+  await finish("已处理二")
+  await button("发送").waitFor()
+  await page.reload()
+  await button("发送").waitFor()
+  await command("/目标 测试插话")
+  await count(1)
+  assert.match(await message.getAttribute("placeholder"),/立即插话/)
+  await command("补充约束")
+  await page.locator(".steering .pending-send").waitFor()
+  assert.equal(await page.evaluate(()=>window.calls[0].goal.text),"测试插话")
+  assert.equal(await page.evaluate(()=>window.steers[0].text),"补充约束")
+  await page.evaluate(()=>window.deliver())
+  await finish("完成","complete")
+  await page.locator(".goal-bar.complete").waitFor()
+  assert.equal((await saved()).rounds,1)
+  await settings()
+  await setting.click()
+  await page.getByRole("option",{name:"排队",exact:true}).click()
+  await back()
+  await command("普通消息")
+  await count(2)
+  await command("再排队")
+  await page.locator(".queued").waitFor()
+  assert.equal(await page.evaluate(()=>window.calls.length),2)
+})
+test("goal mode is a removable, one-shot composer chip with no creation dialog",async t=>{
+  const {page,button,message,command,count,finish,saved}=await goalFixture(t)
+  const chip=button("移除目标模式")
+  const normal=await message.getAttribute("placeholder")
+  await message.fill("/")
+  await page.getByRole("option",{name:/^目标/}).click()
+  await chip.waitFor()
+  assert.equal(await message.inputValue(),"")
+  assert.equal(await page.locator("dialog[open]").count(),0)
+  assert.match(await message.getAttribute("placeholder"),/达成目标/)
+  assert.ok(await button("发送目标").isDisabled())
+  assert.equal(await page.evaluate(()=>document.activeElement===document.querySelector(".composer textarea")),true)
+  await message.fill("普通草稿")
+  await chip.hover()
+  assert.ok(await chip.locator(".goal-chip-close").isVisible())
+  await chip.click()
+  assert.equal(await message.inputValue(),"普通草稿")
+  assert.equal(await message.getAttribute("placeholder"),normal)
+  await message.press("Enter")
+  await count(1)
+  assert.equal(await page.evaluate(()=>window.calls[0].goal),undefined)
+  await finish("收到")
+  await button("发送").waitFor()
+  await message.pressSequentially("/goal ")
+  assert.equal(await message.inputValue(),"")
+  await chip.waitFor()
+  await message.press("Escape")
+  await command("/目标")
+  await chip.waitFor()
+  assert.equal(await page.evaluate(()=>window.calls.length),1)
+  await message.fill("核对文档")
+  await button("发送目标").click()
+  await count(2)
+  assert.equal(await page.evaluate(()=>window.calls[1].goal.text),"核对文档")
+  assert.equal(await message.inputValue(),"")
+  assert.equal(await chip.count(),0)
+  const counter=page.locator(".goal-rounds")
+  assert.equal(await counter.innerText(),"20")
+  await counter.hover()
+  await page.getByRole("tooltip").filter({hasText:"已执行0轮/最多20轮"}).waitFor()
+  assert.match(await message.getAttribute("placeholder"),/排队/)
+  await command("补充一下")
+  assert.equal(await page.locator(".queued").count(),1)
+  await finish("已完成核对","complete")
+  await count(3)
+  assert.equal(await page.evaluate(()=>window.calls[2].goal),undefined)
+  assert.equal(await page.evaluate(()=>window.calls[2].messages.at(-1).text),"补充一下")
+  await finish("收到补充")
+  await button("发送").waitFor()
+  assert.equal((await saved()).text,"核对文档")
+  assert.match(await message.getAttribute("placeholder"),/继续提问/)
+})
+test("goal editing uses plain text, interrupts an outdated round and deleting never removes the chat",async t=>{
+  const {page,message,button,command,count,saved}=await goalFixture(t)
+  await page.evaluate(()=>window.attachments=[{name:"sample.txt",text:"A sample"}])
+  await button("添加附件").click()
+  await page.locator(".draft-file").waitFor()
+  await command("/goal 旧的目标")
+  await count(1)
+  const line=await page.locator(".goal-line").boundingBox(),box=await page.locator(".composer").boundingBox()
+  assert.ok(Math.abs(line.y+line.height-box.y)<=1)
+  await message.fill("尚未发送的补充")
+  await button("编辑目标").click()
+  const editor=page.getByRole("dialog",{name:"编辑目标"})
+  assert.equal(await editor.locator("textarea").inputValue(),"旧的目标")
+  assert.equal(await editor.locator("[contenteditable], [role=toolbar]").count(),0)
+  assert.match(await editor.innerText(),/sample.txt/)
+  await editor.locator("textarea").fill("不保存")
+  await button("取消",editor).click()
+  assert.equal((await saved()).text,"旧的目标")
+  await button("编辑目标").click()
+  const text="新目标\n**原样保留**"
+  await editor.locator("textarea").fill(text)
+  await button("保存",editor).click()
+  await count(2)
+  assert.equal(await page.evaluate(()=>window.calls[1].goal.text),text)
+  assert.equal(await message.inputValue(),"尚未发送的补充")
+  await button("删除目标").click()
+  await button("删除",page.locator("dialog[open]")).click()
+  await page.locator(".goal-bar").waitFor({state:"detached"})
+  await page.waitForTimeout(800)
+  assert.equal(await saved(),undefined)
+  assert.equal(await page.evaluate(()=>window.calls.length),2)
+  assert.ok(await page.evaluate(()=>window.lastSaved.messages.length>=2))
+  assert.equal(await message.inputValue(),"尚未发送的补充")
+})
+test("goal drafts stay in their own chat and an overlong goal is never silently truncated",async t=>{
+  const {page,message,button,command,count,finish}=await goalFixture(t)
+  await command("草稿所属对话")
+  await count(1)
+  await finish("已收到")
+  await button("发送").waitFor()
+  await message.fill("/GOAL 留在原对话")
+  await page.locator(".sidebar .new").click()
+  assert.equal(await page.locator(".goal-chip").count(),0)
+  await page.locator(".sidebar .row").getByText("草稿所属对话",{exact:true}).click()
+  await page.locator(".goal-chip").waitFor()
+  assert.equal(await message.inputValue(),"留在原对话")
+  await message.fill("字".repeat(2001))
+  assert.ok(await button("发送目标").isDisabled())
+  await message.press("Enter")
+  assert.equal((await message.inputValue()).length,2001)
+  assert.equal(await page.evaluate(()=>window.calls.length),1)
+  await message.fill("")
+  await message.press("Backspace")
+  assert.equal(await page.locator(".goal-chip").count(),0)
+  await message.fill("/goals")
+  assert.equal(await page.locator(".goal-chip").count(),0)
+})
+test("continuous goal advances across replies and waits for an explicit answer, then completes",async t=>{
+  const {page,button,command,count,finish,saved}=await goalFixture(t)
+  await command("/目标 提供一份交付清单")
+  await count(1)
+  assert.equal(await page.evaluate(()=>window.calls[0].messages[0].text),"提供一份交付清单")
+  await finish("第一部分","continue","还需核对第二部分")
+  const current=page.locator(".conversation.current")
+  await page.locator(".send.stop").waitFor({state:"detached"})
+  assert.equal(await current.locator(".activity-dots i").count(),3)
+  assert.equal(await current.locator(".dot").count(),0)
+  await count(2)
+  assert.equal(await page.evaluate(()=>window.calls[1].goal.note),"还需核对第二部分")
+  await finish("第二部分","ask","需要选择",{prompt:"用哪种格式？",options:["表格","清单"]})
+  const card=page.locator(".question-card")
+  await card.waitFor()
+  await current.locator(".dot.waiting").waitFor()
+  assert.equal(await current.locator(".activity-dots,.unread").count(),0)
+  const composer=await page.locator(".composer").boundingBox(),box=await card.boundingBox()
+  assert.ok(Math.abs(composer.y-box.y-box.height-8)<1&&box.width===composer.width)
+  assert.ok(composer.height<60)
+  assert.ok(await button("发送",card).isDisabled())
+  assert.equal((await saved()).state,"waiting")
+  await button("暂停目标").click()
+  await card.waitFor({state:"detached"})
+  await button("继续目标").click()
+  await card.waitFor()
+  assert.match(await card.innerText(),/用哪种格式/)
+  assert.equal((await saved()).state,"waiting")
+  await page.waitForTimeout(830)
+  assert.equal(await page.evaluate(()=>window.calls.length),2)
+  await button("清单",card).click()
+  await button("发送",card).click()
+  await count(3)
+  const last=await page.evaluate(()=>window.calls.at(-1))
+  assert.equal(last.messages.at(-1).text,"清单")
+  assert.match(last.messages.at(-2).text,/用哪种格式/)
+  assert.equal(last.goal.state,"running")
+  await finish("整理好的清单","continue","最终检查")
+  await count(4)
+  await finish("全部交付","complete","4 项已完成")
+  await page.locator(".goal-bar.complete").waitFor()
+  await current.locator(".activity-dots,.dot").waitFor({state:"detached"})
+  assert.equal((await saved()).rounds,4)
+  await page.waitForTimeout(800)
+  assert.equal(await page.evaluate(()=>window.calls.length),4)
+  await button("删除目标").click()
+  await button("删除",page.locator("dialog[open]")).click()
+  await page.locator(".goal-bar").waitFor({state:"detached"})
+  await command("新的问题")
+  await count(5)
+  assert.equal(await page.evaluate(()=>window.calls[4].goal),undefined)
+})
+test("goal can be saved without launching, restored, paused, resumed, stopped and edited",async t=>{
+  const {page,message,button,command,count,finish,saved}=await goalFixture(t)
+  await command("/goal")
+  await message.fill("测试目标")
+  await button("仅保存").click()
+  assert.equal((await saved()).state,"saved")
+  assert.equal(await page.evaluate(()=>window.calls.length),0)
+  await page.locator(".sidebar .new").click()
+  assert.equal(await page.locator(".goal-bar").count(),0)
+  await page.locator(".sidebar .row").getByText("测试目标",{exact:true}).click()
+  await button("开始目标").click()
+  await count(1)
+  await button("暂停目标").click()
+  await page.locator(".goal-bar.paused").waitFor()
+  assert.equal((await saved()).state,"paused")
+  await button("继续目标").click()
+  await count(2)
+  await finish("初稿","continue")
+  await page.locator(".send.stop").waitFor({state:"detached"})
+  await button("暂停目标").click()
+  await page.waitForTimeout(825)
+  assert.equal(await page.evaluate(()=>window.calls.length),2)
+  await button("查看目标").click()
+  await page.locator(".goal-editor textarea").fill("修改内容")
+  await button("保存",page.locator(".goal-editor")).click()
+  assert.equal((await saved()).state,"paused")
+  await button("继续目标").click()
+  await count(3)
+  assert.equal(await page.evaluate(()=>window.calls.at(-1).goal.text),"修改内容")
+  await page.locator(".goal-rounds").click()
+  await button("结束目标").click()
+  await page.locator(".goal-bar.ended").waitFor()
+  assert.equal((await saved()).state,"ended")
+  await command("普通消息")
+  await count(4)
+  assert.equal(await page.evaluate(()=>window.calls.at(-1).goal),undefined)
+})
+test("goal limits are saved per goal, display remaining rounds, and never run beyond the cap without approval",async t=>{
+  const {page,message,button,command,count,finish,saved}=await goalFixture(t)
+  const selector=page.getByRole("combobox",{name:"目标驱动执行"})
+  const custom=page.getByRole("spinbutton",{name:"自定义轮次"})
+  const preferences=async()=>{
+    await button("设置").click()
+    await button("任务运行",page.locator(".pref-side")).click()
+    await selector.waitFor()
+  }
+  const choose=async value=>{
+    await selector.click()
+    await page.getByRole("option",{name:value,exact:true}).click()
+  }
+  const back=()=>page.locator(".pref-side .back").click()
+  await preferences()
+  assert.equal(await selector.innerText(),"20")
+  await choose("自定义")
+  await custom.fill("0")
+  assert.equal(await custom.getAttribute("aria-invalid"),"true")
+  await custom.fill("2")
+  await custom.press("Enter")
+  assert.equal(await selector.innerText(),"2")
+  await back()
+  await page.reload()
+  await button("发送").waitFor()
+  await command("/goal 逐个核对事项")
+  await count(1)
+  const meter=page.locator(".goal-rounds")
+  assert.equal(await meter.innerText(),"2")
+  await finish("首先检查第一项","continue")
+  await count(2)
+  assert.equal(await meter.innerText(),"1")
+  await finish("已检查第二项","continue")
+  await page.locator(".goal-bar.paused").waitFor()
+  assert.equal(await meter.innerText(),"0")
+  await meter.hover()
+  await page.getByRole("tooltip").filter({hasText:"已执行2轮/最多2轮"}).waitFor()
+  await page.waitForTimeout(850)
+  assert.equal(await page.evaluate(()=>window.calls.length),2)
+  assert.equal((await saved()).rounds,2)
+  await preferences()
+  assert.equal(await selector.innerText(),"2")
+  await choose("不限")
+  await back()
+  assert.equal(await meter.innerText(),"0")
+  await button("继续目标").click()
+  await button("取消",page.locator("dialog[open]")).click()
+  assert.equal(await page.evaluate(()=>window.calls.length),2)
+  await button("继续目标").click()
+  await button("继续目标",page.locator("dialog[open]")).click()
+  await count(3)
+  await finish("全部交付","complete")
+  await page.locator(".goal-bar.complete").waitFor()
+  assert.equal((await saved()).maxRounds,4)
+  assert.equal(await meter.innerText(),"1")
+  await message.fill("/目标 不限轮次")
+  await message.press("Enter")
+  await count(4)
+  await meter.locator("svg").waitFor()
+  await meter.hover()
+  await page.getByRole("tooltip").filter({hasText:"已执行0轮/不限"}).waitFor()
+  await finish("仍在继续","continue")
+  await count(5)
+  await finish("完成","complete")
+  await page.locator(".goal-bar.complete").waitFor()
+  assert.equal((await saved()).maxRounds,0)
+})
+test("goal meter updates at the final answer before review and survives a pause during review",async t=>{
+  const {page,command,count,button,saved}=await goalFixture(t)
+  const meter=page.locator(".goal-rounds")
+  await command("/目标 完成所有检查")
+  await count(1)
+  await page.evaluate(()=>{
+    for(let turn=0;turn<12;turn++){
+      window.stream("delta",{turn,text:"继续检查",reason:"准备工具"})
+      window.stream("tool",{id:"t"+turn,name:"calculate",input:"1+2",state:"done",info:"3"})
+    }
+    window.stream("delta",{turn:12,text:"完整的检查结果",reason:""})
+  })
+  await page.locator(".step").last().waitFor()
+  assert.equal(await meter.innerText(),"20")
+  await meter.hover()
+  await page.getByRole("tooltip").filter({hasText:"已执行0轮/最多20轮"}).waitFor()
+  await page.evaluate(()=>{
+    window.stream("goalRoundCompleted",1)
+    window.stream("reviewing",true)
+  })
+  await page.locator(".goal-label strong").filter({hasText:"核对中"}).waitFor()
+  assert.equal(await meter.innerText(),"19")
+  assert.equal((await saved()).rounds,1)
+  await page.getByRole("tooltip").filter({hasText:"已执行1轮/最多20轮"}).waitFor()
+  await page.evaluate(()=>{
+    window.stream("goalRoundCompleted",1)
+    window.stream("reviewing",false)
+    window.finish(null,{completedRound:1,review:{decision:"continue",note:"还有一项"}})
+  })
+  await count(2)
+  assert.equal(await meter.innerText(),"19")
+  assert.equal(await page.evaluate(()=>window.calls.at(-1).goal.rounds),1)
+  await page.evaluate(()=>{
+    window.delta("第二项结论")
+    window.stream("goalRoundCompleted",2)
+    window.stream("reviewing",true)
+  })
+  await page.locator(".goal-rounds[aria-label='已执行2轮/最多20轮']").waitFor()
+  assert.equal(await meter.innerText(),"18")
+  await button("暂停目标").click()
+  await page.locator(".goal-bar.paused").waitFor()
+  assert.equal((await saved()).rounds,2)
+  assert.equal(await page.evaluate(()=>window.lastSaved.messages.at(-1).text),"第二项结论")
+  await button("继续目标").click()
+  await count(3)
+  await page.evaluate(()=>{window.delta("最后一项");window.finish(null,{completedRound:3,review:{decision:"complete",note:"完成"}})})
+  await page.locator(".goal-bar.complete").waitFor()
+  assert.equal(await meter.innerText(),"17")
+})
+test("asking mid-stage, truncation and a failed tool follow-up never spend goal rounds",async t=>{
+  const {page,command,count,finish,button,saved}=await goalFixture(t)
+  await command("/目标 继续检查")
+  await count(1)
+  await finish("先核实范围",undefined,undefined,{prompt:"检查哪一项？",options:["第一项","全部"]})
+  const card=page.locator(".question-card")
+  await card.waitFor()
+  assert.equal((await saved()).rounds,0)
+  await button("暂停目标").click()
+  await button("继续目标").click()
+  await card.waitFor()
+  await button("全部",card).click()
+  await button("发送",card).click()
+  await count(2)
+  await page.evaluate(()=>{window.delta("未写完");window.finish(null,{finish:"length",review:{decision:"continue",note:"继续"}})})
+  await count(3)
+  assert.equal(await page.evaluate(()=>window.calls.at(-1).goal.rounds),0)
+  await page.evaluate(()=>{
+    window.stream("tool",{id:"t1",name:"calculate",input:"1+2",state:"done",info:"3"})
+    window.finish("连接中断")
+  })
+  await page.locator(".goal-bar.paused").waitFor()
+  assert.equal((await saved()).rounds,0)
+  assert.equal(await page.locator(".goal-rounds").innerText(),"20")
+  await button("继续目标").click()
+  await count(4)
+  await finish("检查完毕","complete")
+  await page.locator(".goal-bar.complete").waitFor()
+  assert.equal(await page.locator(".goal-rounds").innerText(),"19")
+})
+test("consecutive cutoffs pause safely without charging a round",async t=>{
+  const {page,command,count,saved}=await goalFixture(t)
+  await command("/目标 检查长文本")
+  for(let i=1;i<=3;i++){
+    await count(i)
+    await page.evaluate(i=>{
+      window.delta("部分内容"+i)
+      window.finish(null,{finish:"length",review:{decision:"continue",note:"继续"}})
+    },i)
+  }
+  await page.locator(".goal-bar.paused").waitFor()
+  assert.equal((await saved()).rounds,0)
+  assert.match((await saved()).reason,/截断/)
+})
+test("goal waits at the round limit even when the last reply asks a question",async t=>{
+  const {page,button,command,count,finish}=await goalFixture(t)
+  await page.evaluate(()=>localStorage.setItem("prism.preferences.v1",JSON.stringify({goalRounds:1})))
+  await page.reload()
+  await button("发送").waitFor()
+  await command("/目标 先询问格式")
+  await count(1)
+  await finish("已整理完素材。","ask","格式",{prompt:"使用哪种格式？",options:["清单","文档"]})
+  await page.locator(".goal-bar.paused").waitFor()
+  assert.equal(await page.locator(".question-card").count(),0)
+  await button("继续目标").click()
+  await button("继续目标",page.locator("dialog[open]")).click()
+  const card=page.locator(".question-card")
+  await card.waitFor()
+  assert.equal(await page.evaluate(()=>window.calls.length),1)
+  await button("清单",card).click()
+  await button("发送",card).click()
+  await count(2)
+  await finish("清单完成","complete")
+  await page.locator(".goal-bar.complete").waitFor()
+  assert.equal(await page.locator(".goal-rounds").innerText(),"0")
+})
+test("a goal with no progress or a blocked review pauses without a false completion",async t=>{
+  const {page,button,command,count,finish,saved}=await goalFixture(t)
+  await command("/目标 写好并检查每一项")
+  for(let round=1;round<=3;round++){
+    await count(round)
+    await finish("接下来继续","continue")
+  }
+  await page.locator(".goal-bar.paused").waitFor()
+  assert.match((await saved()).reason,/连续三轮/)
+  await button("继续目标").click()
+  await count(4)
+  await finish("无法检查","blocked","缺少文件")
+  await page.locator(".goal-bar.paused").waitFor()
+  assert.equal((await saved()).reason,"缺少文件")
+  await page.waitForTimeout(810)
+  assert.equal(await page.evaluate(()=>window.calls.length),4)
+})
+test("questions preserve drafts, accept custom answers or skips, and never authorize tools",async t=>{
+  const {page,message,button,command,count,finish}=await goalFixture(t)
+  await command("一起讨论")
+  await count(1)
+  await message.fill("保留草稿")
+  const ask=()=>finish("",undefined,undefined,{prompt:"你希望我如何处理？",options:["选项一","选项二"]})
+  await ask()
+  const card=page.locator(".question-card")
+  await card.waitFor()
+  await page.setViewportSize({width:680,height:530})
+  await button("选项二",card).click()
+  const field=card.getByRole("textbox")
+  await field.fill("自定义回答")
+  await field.press("Enter")
+  await count(2)
+  assert.equal(await page.evaluate(()=>window.calls[1].messages.at(-1).text),"自定义回答")
+  assert.equal(await message.inputValue(),"保留草稿")
+  await ask()
+  await button("跳过",card).click()
+  await count(3)
+  assert.match(await page.evaluate(()=>window.calls[2].messages.at(-1).text),/跳过/)
+  await ask()
+  await button("关闭问题",card).click()
+  await card.waitFor({state:"detached"})
+  assert.equal(await page.evaluate(()=>window.calls.length),3)
+  assert.equal(await message.inputValue(),"保留草稿")
+})
+
+test("multiple answers toggle, retain notes and send one ordinary message",async t=>{
+  const {page,message,button,command,count,finish}=await goalFixture(t)
+  await command("选择测试范围")
+  await count(1)
+  await message.fill("草稿")
+  await finish("",undefined,undefined,{prompt:"检查哪些功能？",options:["搜索","文件","计算"],multiple:true})
+  const card=page.locator(".question-card")
+  await card.waitFor()
+  await button("计算",card).click()
+  await card.getByRole("textbox").fill("优先测大数")
+  await button("搜索",card).click()
+  await button("文件",card).click()
+  await button("文件",card).press("Space")
+  assert.equal(await button("文件",card).getAttribute("aria-pressed"),"false")
+  assert.equal(await card.locator(".question-mode").innerText(),"多选")
+  await card.getByRole("textbox").press("Enter")
+  await count(2)
+  assert.equal(await page.evaluate(()=>window.calls[1].messages.at(-1).text),"- 搜索\n- 计算\n\n优先测大数")
+  assert.equal(await message.inputValue(),"草稿")
+})
+
+async function featurePage(t){
+  const page=await newTestPage(t,{viewport:{width:1100,height:810}})
+  page.setDefaultTimeout(4800)
+  const errors=[]
+  page.on("pageerror",e=>errors.push(e.message))
+  t.after(()=>assert.deepEqual(errors,[]))
+  await page.addInitScript(mock)
+  await page.addInitScript(()=>{
+    window.workspaces={demo:{name:"Demo",details:{icon:"coffee",color:"blue",folders:["D:\\Docs"]}}}
+    window.streamTest=true
+    window.modelOrderFixture=status=>{status.instances=[{id:"one",model:status.models[0].id,api:status.models[0].id,status:"ready",context:16384}]}
+    const time=new Date().toISOString()
+    window.visitLog=[{id:"a",name:"Visit A",location:"https://alpha.example.org/",time},{id:"b",name:"Visit B",location:"https://beta.example.org/",time}]
+    window.downloadLog=[{id:"file",name:"test.txt",location:"C:\\Downloads\\test.txt",time}]
+    window.trees=[{id:"t",repository:"D:\\Docs",folder:"D:\\Prism-example",created:time,available:true}]
+  })
+  await page.goto(pathToFileURL(resolve("app/www/index.html")).href)
+  const content=page.locator(".pref-content")
+  const button=(name,where=page)=>where.getByRole("button",{name,exact:true})
+  const go=name=>button(name,page.locator(".pref-list")).click()
+  const change=async(name,option)=>{
+    await content.getByRole("combobox",{name,exact:true}).click()
+    await page.getByRole("option",{name:option,exact:true}).click()
+  }
+  const toggle=name=>content.getByRole("switch",{name,exact:true})
+  const select=async()=>{
+    await button("切换工作区").click()
+    await page.getByRole("menuitemradio",{name:"Demo"}).click()
+  }
+  const confirm=()=>page.locator("dialog .dialog-accept").click()
+  return {page,content,button,go,change,toggle,select,confirm}
+}
+
+test("browser preferences manage local history, clearing and downloads independently",async t=>{
+  const {page,content,button,go,change,toggle,confirm}=await featurePage(t)
+  await button("设置").click()
+  await go("内置浏览器")
+  await change("网页链接打开方式","Prism 内置浏览器")
+  await toggle("记录浏览历史").click()
+  await toggle("下载前询问保存位置").click()
+  await button("更改",content).click()
+  await content.getByText("D:\\Files").waitFor()
+  await go("Git")
+  await go("内置浏览器")
+  assert.ok(!await toggle("记录浏览历史").isChecked())
+  assert.ok(await toggle("下载前询问保存位置").isChecked())
+  await button("管理浏览历史").click()
+  await content.getByRole("searchbox",{name:"搜索标题或网址"}).fill("BETA")
+  assert.deepEqual(await content.locator(".record-link").allTextContents(),["Visit B"])
+  await button("Visit B").click()
+  assert.equal(await page.evaluate(()=>window.webPage),"https://beta.example.org/")
+  await button("移除记录").click()
+  assert.equal(await page.evaluate(()=>window.visitLog.length),1)
+  await button("清理").click()
+  await page.keyboard.press("Escape")
+  assert.equal(await page.evaluate(()=>window.visitLog.length),1)
+  await button("清理").click()
+  await confirm()
+  await content.getByText("浏览数据已清理").waitFor()
+  await button("管理下载记录").click()
+  await button("test.txt").click()
+  assert.equal(await page.evaluate(()=>window.revealed),"file")
+  await button("清空").click()
+  await confirm()
+  assert.deepEqual(await page.evaluate(()=>[window.visitLog.length,window.downloadLog.length]),[0,0])
+  await button("恢复默认",content.locator(".feature-page")).click()
+  await content.getByText("系统下载文件夹").waitFor()
+})
+
+test("project preferences persist without a workspace and govern explicit Git and worktree actions",async t=>{
+  const {page,content,button,go,change,toggle,confirm,select}=await featurePage(t)
+  await button("设置").click()
+  for(const old of ["工作区索引","远程设备","PowerShell"]){
+    await page.getByLabel("搜索设置").fill(old)
+    assert.equal(await page.locator(".pref-list button").count(),0)
+  }
+  await page.getByLabel("搜索设置").fill("")
+  await go("Git")
+  assert.equal(await content.locator("summary").count(),0)
+  assert.equal(await content.getByLabel("分支前缀").inputValue(),"prism/")
+  await content.getByLabel("分支前缀").fill("feature/")
+  await content.getByLabel("提交说明指令").fill("中文")
+  await toggle("始终强制推送").click()
+  await go("Worktrees")
+  assert.equal(await content.getByRole("combobox",{name:"自动删除数量限制"}).innerText(),"15 个")
+  await toggle("自动删除旧 Worktree").click()
+  assert.ok(await content.getByRole("combobox",{name:"自动删除数量限制"}).isDisabled())
+  await toggle("自动删除旧 Worktree").click()
+  await change("自动删除数量限制","5 个")
+  await toggle("创建前获取上游更新").click()
+  await page.reload()
+  await select()
+  await button("设置").click()
+  await go("Git")
+  await content.locator("summary").click()
+  await button("新建分支").click()
+  assert.equal(await page.locator(".dialog-name").inputValue(),"feature/")
+  await page.keyboard.type("docs")
+  await confirm()
+  await content.getByText("OK createBranch").waitFor()
+  assert.equal(await page.evaluate(()=>window.projectJob.branch),"feature/docs")
+  await button("生成提交说明").click()
+  assert.equal(await page.evaluate(()=>window.projectJob.action),"commitStats")
+  await confirm()
+  await page.waitForFunction(()=>window.projectJob.action==="draft")
+  assert.equal(await page.evaluate(()=>window.projectJob.guidance),"中文")
+  await content.getByLabel("提交信息",{exact:true}).fill("edited")
+  await button("提交").click()
+  assert.equal(await page.evaluate(()=>window.projectJob.action),"staged")
+  await confirm()
+  await content.getByText("OK commit",{exact:true}).waitFor()
+  assert.equal(await page.evaluate(()=>window.projectJob.message),"edited")
+  await button("推送").click()
+  await page.locator("dialog").getByText(/--force-with-lease/).waitFor()
+  await page.keyboard.press("Escape")
+  assert.equal(await page.evaluate(()=>window.projectJob.action),"pushPlan")
+  await button("推送").click()
+  await confirm()
+  await content.getByText("OK push").waitFor()
+  assert.equal(await page.evaluate(()=>window.projectJob.plan.lease),"def")
+  await go("Worktrees")
+  await button("打开文件夹").click()
+  assert.equal(await page.evaluate(()=>window.openedTree),"t")
+  await content.locator("summary").click()
+  await button("创建工作树").click()
+  await confirm()
+  await content.getByText("OK add").waitFor()
+  assert.deepEqual(await page.evaluate(()=>[window.projectJob.fetchFirst,window.projectJob.cleanupTrees,window.projectJob.treeLimit]),[true,true,5])
+  await button("备份并移除").click()
+  await confirm()
+  await content.getByText("OK removeTree").waitFor()
+  assert.equal(await page.evaluate(()=>window.projectJob.treeId),"t")
+})
+
+test("security suggestions require interaction and offer local fixes without mutating the chat",async t=>{
+  const {page,content,button,go,toggle,select}=await featurePage(t)
+  await select()
+  await button("设置").click()
+  await go("代码安全")
+  for(const label of ["静态检查","轻量扫描","深度扫描"]){
+    assert.equal(await toggle(label).isChecked(),false)
+    await toggle(label).click()
+  }
+  await button("返回应用").click()
+  const input=page.getByLabel("消息",{exact:true})
+  await input.fill("hello")
+  await input.press("Enter")
+  await page.waitForFunction(()=>window.calls.length===1)
+  await page.evaluate(()=>{window.delta("~~~js\nconst x = 42\n~~~");window.finish()})
+  await page.locator(".review-hint").waitFor()
+  assert.equal(await page.evaluate(()=>!!window.checkText||!!window.projectJob),false)
+  await button("静态检查").click()
+  assert.equal(await page.evaluate(()=>window.checkText),"const x = 42")
+  assert.equal(await page.getByLabel("代码副本").inputValue(),"// masked")
+  await button("本地模型修复").click()
+  await button("查看修复前").click()
+  assert.equal(await page.getByLabel("代码副本").inputValue(),"// masked")
+  await button("查看修复后").click()
+  await button("复制副本").click()
+  assert.equal(await page.evaluate(()=>window.copied),"// local repair")
+  await page.keyboard.press("Escape")
+  await button("轻量扫描").click()
+  await button("开始检查").click()
+  await content.getByText("main.ts").waitFor()
+  assert.equal(await page.evaluate(()=>window.projectJob.scope),"light")
+  await button("查看修复").click()
+  await button("另存为").click()
+  assert.equal(await page.evaluate(()=>window.copiedCode),"// local preview")
+  await page.keyboard.press("Escape")
+  await button("返回应用").click()
+  await button("深度扫描").click()
+  await button("开始检查").click()
+  assert.equal(await page.evaluate(()=>window.projectJob.scope),"deep")
+  assert.match(await page.evaluate(()=>window.lastSaved.messages.at(-1).text),/const x = 42/)
+})
+test("web links in prose, lists and user bubbles open in the selected browser with an external shortcut",async t=>{
+  const {page,command,count,finish}=await goalFixture(t)
+  await command("看看这个 http://localhost:3000/agent。")
+  await count(1)
+  await finish("管理后台：http://127.0.0.1:3000/admin\n\n- http://[::1]:3010/\n- https://www.example.org:8443/path_(v2)?a=1&b=2#info。下一项\n- [官网](https://example.com/a)\n- https://例子.测试/图?x=%5B1%5D\n- [不安全](javascript:alert(1))\n- http://prism.local/secret\n\n~~~text\nhttps://example.org/code\n~~~")
+  const links=page.locator(".prose .inline-link")
+  await links.first().waitFor()
+  assert.deepEqual(await links.allTextContents(),["http://127.0.0.1:3000/admin","http://[::1]:3010/","https://www.example.org:8443/path_(v2)?a=1&b=2#info","官网","https://例子.测试/图?x=%5B1%5D"])
+  await links.last().click()
+  assert.equal(await page.evaluate(()=>window.openedLink),new URL("https://例子.测试/图?x=%5B1%5D").href)
+  await links.first().click()
+  assert.equal(await page.evaluate(()=>window.openedLink),"http://127.0.0.1:3000/admin")
+  await links.nth(2).click({button:"right"})
+  await page.getByRole("menuitem",{name:"在外部浏览器打开"}).click()
+  assert.equal(await page.evaluate(()=>window.externalLink),"https://www.example.org:8443/path_(v2)?a=1&b=2#info")
+  await links.nth(1).click({button:"right"})
+  await page.getByRole("menuitem",{name:"在内置浏览器打开"}).click()
+  assert.equal(await page.evaluate(()=>window.webPage),"http://[::1]:3010/")
+  await page.locator(".bubble .inline-link").click({button:"right"})
+  await page.getByRole("menuitem",{name:"复制链接"}).click()
+  assert.equal(await page.evaluate(()=>window.copied),"http://localhost:3000/agent")
+})
+test("running services above tool calls show logs and selectively stop one live run",async t=>{
+  const {page,button,command,count,finish}=await goalFixture(t)
+  await command("启动测试服务")
+  await count(1)
+  await page.evaluate(()=>{
+    window.runningJobs=[{runId:"first",title:"本地预览",command:"npm start",log:"http://localhost:4321/"},{runId:"second",title:"文档站",command:"npm run docs",log:""}]
+    window.stream("tool",{id:"bg1",name:"background_start",state:"done",input:"npm start",info:"已启动"})
+  })
+  await finish("两个服务都已启动。")
+  await button("展开摘要").click()
+  const rows=page.locator(".running-service")
+  await rows.last().waitFor()
+  assert.equal(await rows.count(),2)
+  assert.match(await page.locator(".digest section h3").allTextContents().then(x=>x.join(" ")),/对话 后台服务2 工具调用1/)
+  await rows.first().locator("summary").click()
+  assert.equal(await rows.first().locator("pre").first().innerText(),"npm start")
+  await rows.first().locator(".inline-link").click()
+  assert.equal(await page.evaluate(()=>window.openedLink),"http://localhost:4321/")
+  if(process.env.PRISM_SERVICES_CHECK)await page.screenshot({path:process.env.PRISM_SERVICES_CHECK})
+  await button("停止服务 本地预览").click()
+  await button("停止服务 本地预览").waitFor({state:"detached"})
+  assert.equal(await rows.count(),1)
+  assert.equal(await rows.locator("summary").innerText(),"文档站")
+  assert.ok(await page.evaluate(()=>window.stoppedJob.runId==="first"&&window.stoppedJob.chatId===window.calls[0].chatId))
+  await page.evaluate(()=>window.runningJobs=[])
+  await rows.waitFor({state:"detached"})
+})
+test("model picker while busy keeps steering and live tools on current model, then switches before queued reply",async t=>{
+  const {page,button,command,count,finish}=await goalFixture(t)
+  await command("查看当前执行过程")
+  await count(1)
+  await page.evaluate(()=>window.stream("tool",{id:"t",name:"shell",state:"running",input:"Get-Location"}))
+  await button("选择模型").click()
+  await page.locator('.quick-model[data-model="qwen3.8-flash-next-iq3_s"]').hover()
+  await button("高",page.locator(".strength")).click()
+  await page.locator(".pick .next-model").waitFor()
+  await command("接下来检查日志")
+  await command("暂时不用启动服务")
+  await page.locator(".queued").last().getByText("插话").click()
+  await page.locator(".steering .pending-send").waitFor()
+  assert.equal(await page.locator(".steering .bubble").innerText(),"暂时不用启动服务")
+  assert.equal(await page.locator(".step .spin").count(),1)
+  assert.ok(await page.evaluate(()=>window.calls.length===1&&!window.lastLoad&&window.steers[0].turnId===window.calls[0].turnId))
+  if(process.env.PRISM_STEER_CHECK)await page.screenshot({path:process.env.PRISM_STEER_CHECK})
+  await page.evaluate(()=>{
+    window.stream("tool",{id:"t",name:"shell",state:"done",input:"Get-Location",info:"完成"})
+    window.deliver()
+  })
+  await finish("已按照补充说明完成检查。")
+  await page.getByRole("dialog").waitFor()
+  assert.equal(await page.locator(".pick .next-model").count(),0)
+  assert.equal(await page.getByText("已停止回答").count(),0)
+  assert.equal(await page.evaluate(()=>window.lastSaved.messages[1].modelId),"qwen4-35b-a3b-ud-q6_k_xl")
+  await button("切换模型",page.getByRole("dialog")).click()
+  await count(2)
+  assert.deepEqual(await page.evaluate(()=>window.calls.map(x=>x.model)),["qwen4-35b-a3b-ud-q6_k_xl","qwen3.8-flash-next-iq3_s"])
+  assert.equal(await page.evaluate(()=>window.calls[1].effort),"high")
+  assert.equal(await page.evaluate(()=>window.calls[1].messages.at(-1).text),"接下来检查日志")
+  await finish("完成")
+})
+test("model picker while busy applies effort only on next reply and can revert the choice",async t=>{
+  const {page,button,command,count,finish}=await goalFixture(t)
+  await command("保持本轮强度")
+  await count(1)
+  const original=await page.evaluate(()=>window.calls[0].effort)
+  const pick=async title=>{
+    await button("选择模型").click()
+    await page.locator('.quick-model[data-model="qwen4-35b-a3b-ud-q6_k_xl"]').hover()
+    await button(title,page.locator(".strength")).click()
+  }
+  await pick("低")
+  await page.locator(".next-model").waitFor()
+  await page.evaluate(()=>window.delta("流式内容继续"))
+  await pick(({default:"默认",high:"高",xhigh:"极高",off:"关闭"})[original])
+  assert.equal(await page.locator(".next-model").count(),0)
+  await pick("低")
+  await command("下一轮")
+  await finish("完成")
+  await count(2)
+  assert.ok(await page.evaluate(()=>!window.lastLoad&&window.calls[1].effort==="low"&&window.lastSaved.messages[1].effort===window.calls[0].effort))
+  await finish("已切换")
 })

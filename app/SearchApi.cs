@@ -110,7 +110,7 @@ internal static class SearchApi {
     }
 
     static void ExaText(string text,List<WebHit> hits){
-        foreach(var block in text.ReplaceLineEndings("\n").Split("\n\n---\n\n")){
+        foreach(var block in Regex.Split(text.ReplaceLineEndings("\n"),@"\n(?:[ \t]*\n)*(?:---[ \t]*\n\s*|(?=Title:[^\n]+\nURL:))",RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(200))){
             if(hits.Count>=Limit)break;
             var url="";var title="";var excerpt="";
             using var lines=new StringReader(block);

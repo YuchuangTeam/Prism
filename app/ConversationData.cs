@@ -24,20 +24,6 @@ internal sealed partial class Store {
         finally{CryptographicOperations.ZeroMemory(clear);}
     }
 
-    // Only the current backend process can hold these instance IDs. Never write the mapping to disk.
-    readonly Dictionary<string,HashSet<string>> engineChats=new();
-    internal void TrackInstance(string id,string instance){
-        if(!engineChats.TryGetValue(instance,out var ids))engineChats.Add(instance,ids=new());
-        ids.Add(CheckId(id));
-    }
-    internal async Task ReleaseCaches(string[] ids,Func<string,Task> release){
-        foreach(var (instance,chats) in engineChats.ToArray()){
-            if(!chats.Overlaps(ids))continue;
-            await release(instance);
-            engineChats.Remove(instance);
-        }
-    }
-
     // A journal holds only validated IDs. An interrupted deletion is completed before listing chats.
     sealed record Removal(string[] Ids,string? Project);
     string Journal=>Path.Combine(Root,"delete-pending.json");
@@ -68,6 +54,7 @@ internal sealed partial class Store {
             File.Delete(path);
             chatProjects.Remove(path);
             Search.Forget(id);
+            ForgetJobs(id);
         }
         Change(s=>{
             foreach(var id in ids){

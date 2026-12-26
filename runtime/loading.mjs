@@ -1,5 +1,7 @@
 // Only send model-specific controls to the WebView. Engine arguments, paths,
 // secrets and environment variables always stay inside Control.
+import {modelDefaults} from './context.mjs'
+
 const common=['parallel','idle_unload_s','engine_silence_s','reasoning_budget_tokens','fit_max_tokens',
   'vram_reserve_mib','api_monitor','anthropic_thinking']
 const sampling=['temperature','top_p','top_k','min_p','repetition_penalty','seed']
@@ -26,7 +28,7 @@ export async function removeModel(native,args){
   return native.operation('remove',{model})
 }
 
-export function loadFields(native,m){
+function savedFields(native,m){
   const state=native.state(), family=familyOf(state,m)
   const saved=native.settings(m.model).values
   const q4=family==='qwen4-35b-a3b'
@@ -49,10 +51,41 @@ export function loadFields(native,m){
   return result
 }
 
+// Both the form and the launch read this exact build's live catalog row.
+// Never let a new Control introduce arbitrary flags into a load request.
+function recommended(native,m,fields){
+  const values=modelDefaults(native.state().catalog,m)?.values||{}
+  return Object.fromEntries(Object.entries(values).filter(([k,v])=>
+    Object.hasOwn(fields,k)&&['string','number','boolean'].includes(typeof v)))
+}
+
+export function loadFields(native,m){
+  const fields=savedFields(native,m)
+  return {...fields,...recommended(native,m,fields)}
+}
+
+export function draftInfo(catalog,m){
+  const info=modelDefaults(catalog,m)?.draft
+  if(!info||!['DMTP-5','DFlash-2','DSpark-3'].includes(info.name))return
+  const size=Number.isSafeInteger(info.bytes)&&info.bytes>0?{bytes:info.bytes}:{}
+  return {name:info.name,enabled:info.enabled===true,ready:info.ready===true,...size}
+}
+
 export function loadArguments(native,m,changes,validate){
-  if(!changes||!Object.keys(changes).length)return {}
-  const fields=loadFields(native,m), args={}, values={}
-  for(const [key,value] of Object.entries(changes)){
+  const fields=savedFields(native,m), args={}, values={}
+  const defaults=recommended(native,m,fields)
+  const patch=Object.fromEntries(Object.entries(defaults).filter(([k,v])=>fields[k]!==v))
+  Object.assign(patch,changes)
+  const draft=draftInfo(native.state().catalog,m)
+  if(draft){
+    const choice=patch.ling_mtp??fields.ling_mtp
+    const enabled=choice==='on'||choice==='auto'&&draft.enabled
+    // 'on' tells the host to pick up the companion beside the model,
+    // including one fetched just before this launch.
+    patch.ling_mtp=enabled?'on':'off'
+    if(enabled&&!draft.ready)args.missingDraft={name:draft.name,auto:choice==='auto'}
+  }
+  for(const [key,value] of Object.entries(patch)){
     if(!Object.hasOwn(fields,key))throw Error('此模型不支持该加载选项。')
     if(key==='vision'){
       if(typeof value!=='boolean')throw Error('无效的图片识别选项。')
@@ -67,9 +100,34 @@ export function loadArguments(native,m,changes,validate){
     }else values[key]=value
   }
   if(Object.hasOwn(values,'q4_mtp')&&values.q4_mtp==='dflash2'||values.drafting==='dflash2')args.downloadDrafter=true
-  const effective={...fields,...changes}
+  const effective={...fields,...patch}
   if(effective.vision_tokens!=null&&effective.vision_min_tokens>effective.vision_tokens)
     throw Error('图片最小词元数不应超过最大值。')
   if(Object.keys(values).length)args.values=validate(values)
   return args
+}
+
+// These editor keys are translated by the host's Save command, but Load
+// creates a private profile without going through Save.
+export function profileSettings(config){
+  // Some older recipes only recorded the sidecar key, or explicitly disabled
+  // DSpark in the engine arguments. Repair only the private launch copy.
+  if(config.mtp===true&&Array.isArray(config.args)){
+    const args=config.args
+    if(config.arch==='muse-glimmer'&&config.glimmer_draft&&!args.includes('--draft'))
+      args.push('--draft',config.glimmer_draft)
+    if(config.arch==='deepseek41'&&config.dsv41_dspark){
+      const index=args.indexOf('--dspark')
+      if(index>=0&&args[index+1]==='off')args[index+1]='auto'
+      if(!args.includes('--dspark-gguf'))args.push('--dspark-gguf',config.dsv41_dspark)
+    }
+  }
+  for(const key of ['nemo_effort','glimmer_effort','dsv41_effort']){
+    if(!Object.hasOwn(config,key))continue
+    const effort=config[key]
+    delete config[key]
+    if(effort==null)delete config.reasoning_effort
+    else config.reasoning_effort=effort==='off'?'none':effort
+  }
+  return config
 }

@@ -1,9 +1,10 @@
+import {featureIcons} from "./Icons"
 import {tr} from "./i18n"
 import {ModelIcon} from "./ModelIcon"
 import {compareModelNames} from "./catalog"
 import {useLayoutEffect,useRef,useState,type KeyboardEvent} from "react"
 import {createPortal} from "react-dom"
-import {Check,ChevronDown,Hand,Settings,ShieldAlert,ShieldCheck} from "lucide-react"
+import {Check,ChevronDown,Hand,ShieldAlert,ShieldCheck} from "lucide-react"
 import {contextSize,effortLabel,effortOptions,protocols,modelName,type Model,type AccessMode,type Status} from "./bridge"
 import {useTooltip} from "./useTooltip"
 
@@ -79,12 +80,14 @@ export function usePopup(disabled:boolean,sidePanel=false){
     panel:{ref:popup,onKeyDown:key}}
 }
 
+export const accessModes=()=>[
+  {key:"ask",label:tr("每次询问"),icon:Hand,description:tr("每次调用工具前都询问，包括联网搜索")},
+  {key:"auto",label:tr("自动审批"),icon:ShieldCheck,description:tr("自动搜索和计算，首次访问网站、读写工作区、执行命令或操控电脑前询问")},
+  {key:"full",label:tr("完全访问"),icon:ShieldAlert,description:tr("直接使用已启用的工具，包括写入文件和以当前用户执行命令")}
+] as const
+
 export function AccessPicker({value,disabled,onChange}:{value:AccessMode,disabled:boolean,onChange:(v:AccessMode)=>void}){
-  const modes=[
-    {key:"ask",label:tr("每次询问"),icon:Hand,description:tr("每次调用工具前都询问，包括联网搜索")},
-    {key:"auto",label:tr("自动审批"),icon:ShieldCheck,description:tr("自动搜索和计算，读取未授权的网站前询问")},
-    {key:"full",label:tr("完全访问"),icon:ShieldAlert,description:tr("直接使用已启用的工具，仍遵守单独设置的权限")}
-  ] as const
+  const modes=accessModes()
   const {open,close,trigger,panel}=usePopup(disabled)
   const {label,icon:Icon}=modes.find(m=>m.key===value)!
   return <>
@@ -108,8 +111,8 @@ function LoadedMark(){
   </span>
 }
 type ModelProps={models:Model[],manage:()=>void,status?:Status,contexts:Record<string,number>,value:string,
-  modelEffort:(model:Model)=>string,disabled:boolean,choose:(model:string,effort?:string)=>void}
-export function ModelPicker({models:all,manage,status,contexts,value,modelEffort,disabled,choose}:ModelProps){
+  modelEffort:(model:Model)=>string,deferred:boolean,disabled:boolean,choose:(model:string,effort?:string)=>void}
+export function ModelPicker({models:all,manage,status,contexts,value,modelEffort,deferred,disabled,choose}:ModelProps){
   const modelTabs=[{id:"local",label:tr("本地")},{id:"custom",label:tr("自定义")}] as const
   const {open,close,trigger,panel}=usePopup(disabled,true)
   const [hover,preview]=useState(""),[source,setSource]=useState<typeof modelTabs[number]["id"]>()
@@ -128,7 +131,7 @@ export function ModelPicker({models:all,manage,status,contexts,value,modelEffort
   useLayoutEffect(()=>{if(!open){setSource(undefined);preview("")}},[open])
   return <>
     <button className="pick" title={tr("选择模型和思考强度")} aria-label={tr("选择模型")} aria-haspopup="dialog" {...trigger}>
-      <ModelIcon name={current?.name} id={value}/><span>{current?.label||modelName(current,value.startsWith("remote:")?"":value)}</span>{!!current?.efforts?.length&&<small>{effortLabel(modelEffort(current))}</small>}<ChevronDown className="choice-arrow"/>
+      <ModelIcon name={current?.name} id={value}/><span>{current?.label||modelName(current,value.startsWith("remote:")?"":value)}</span>{!!current?.efforts?.length&&<small>{effortLabel(modelEffort(current))}</small>}{deferred&&<span className="next-model">{tr("下轮生效")}</span>}<ChevronDown className="choice-arrow"/>
     </button>
     {open&&createPortal(<div className="composer-menu model-list" role="dialog" aria-label={tr("模型和思考强度")} {...panel}
       onMouseLeave={()=>preview("")}
@@ -169,7 +172,7 @@ export function ModelPicker({models:all,manage,status,contexts,value,modelEffort
         </button>)}
         {!list.length&&<p>{tab==="custom"?tr("暂无自定义模型"):tr("请先从左侧“模型”添加本地模型")}</p>}
       </div>
-      {tab==="custom"&&<div className="manage-remote"><button onClick={()=>{close();manage()}}><Settings/>{tr("模型管理")}</button></div>}
+      {tab==="custom"&&<div className="manage-remote"><button onClick={()=>{close();manage()}}><featureIcons.models/>{tr("模型管理")}</button></div>}
       {detail&&<section className="model-detail">
         <strong>{modelName(detail)}</strong>
         <p>{[running(detail.id)?tr("已加载"):detail.remote?protocols[detail.remote.protocol]:detail.custom?tr("自定义模型"):tr("本地模型"),detail.gb?detail.gb.toFixed(1)+" GB":"",context?contextSize(context)+" "+tr("上下文"):""].filter(Boolean).join(" · ")}</p>

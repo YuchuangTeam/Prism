@@ -1,18 +1,18 @@
 {
   "name": "prism-windows",
   "private": true,
-  "version": "0.3.18",
+  "version": "0.3.32",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node tools/build.mjs",
     "test": "npm run build && node --test tests/*.test.mjs"
   },
   "dependencies": {
+    "lowlight": "^3.3.0",
     "lucide-react": "^0.562.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "react-markdown": "^10.1.0",
-    "rehype-highlight": "^7.0.2",
     "remark-gfm": "^4.0.1"
   },
   "devDependencies": {

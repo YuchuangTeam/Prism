@@ -8,7 +8,7 @@ internal static class ConversationTests {
         if(!ok)throw new Exception(note);
         Console.WriteLine("OK "+note);
     }
-    public static async Task Verify(string fixture){
+    public static void Verify(string fixture){
         var root=Path.Combine(fixture,"ChatPrivacy");
         var source=Directory.CreateDirectory(Path.Combine(fixture,"ProjectSource")).FullName;
         var original=Path.Combine(source,"notes.txt");
@@ -29,7 +29,7 @@ internal static class ConversationTests {
         store.Save(Sample(keep,"","unrelated"));
         store.Save(Sample(first,project,token));
         store.Organize("chat",first,"rename",token);
-        store.Change(s=>{s.SetAccess(first,"ask");s.SetRule(first,"web_fetch","deny");});
+        store.Change(s=>{s.SetAccess(first,"ask");s.Overrides[first]=new(){["web_fetch"]="deny"};});
         Check(!Contains(token)&&File.GetAttributes(PathFor(first)).HasFlag(FileAttributes.NotContentIndexed),"chat and title protected before persistence, content indexing excluded");
         store=new Store(root);
         Check(store.Read(first).S("title")==token&&store.Config.Labels[first].Name==token,"protected chats and titles survive restart");
@@ -49,13 +49,6 @@ internal static class ConversationTests {
         store.UpdateArchive(project,[first,third],true,"restore");
         Check(!store.Config.Projects[project].Archived,"restore entire workspace");
         store.Organize("project",project,"archive");
-        store.TrackInstance(first,"one");
-        store.TrackInstance(third,"one");
-        store.TrackInstance(keep,"two");
-        try{await store.ReleaseCaches([first],_=>throw new IOException("busy"));}catch(IOException){}
-        var released=new List<string>();
-        await store.ReleaseCaches([first,third],instance=>{released.Add(instance);return Task.CompletedTask;});
-        Check(released.SequenceEqual(["one"]),"release only touched engine, retry failed release, deduplicate shared cache");
         store.UpdateArchive(project,[first,third],true,"delete");
         store=new Store(root);
         Check(!Contains(token)&&!Contains(project)&&!Contains(first)&&!Contains(second)&&!Contains(third)

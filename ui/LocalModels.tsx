@@ -5,8 +5,9 @@ import {Cpu,Download,FolderOpen,LoaderCircle,RefreshCw,Server,SlidersHorizontal}
 import {Choice} from "./Choice"
 import {ModelIcon} from "./ModelIcon"
 import {compareModelNames} from "./catalog"
+import {diskSize} from "./download"
 import {Switch,type Panel} from "./Preferences"
-import {rpc,contextSize,efforts,type Model,type Tuning,type Status} from "./bridge"
+import {rpc,contextSize,efforts,supportedTuning,type Model,type Tuning,type Status} from "./bridge"
 
 type Props={
   contexts:Record<string,number>,setContext:(id:string,size:number)=>void,
@@ -84,7 +85,7 @@ export function ModelsPanel({visible,applied,status,model,choose,manage,pending,
     const loading=pending===m.id||instance?.status==="loading"
     const context=contexts[m.id]||m.context
     const saved=m.tuning||{}
-    const changes=tuning[m.id]||{}
+    const changes=supportedTuning(m,tuning[m.id])
     const fields={...saved,...changes}
     const loaded={...saved,...applied[m.id]}
     const dirty=running&&(context!==(instance?.context||m.context)||Object.keys(fields).some(k=>loaded[k]!==fields[k]))
@@ -99,6 +100,9 @@ export function ModelsPanel({visible,applied,status,model,choose,manage,pending,
     const primary=Array.from(list.values(),items=>items.find(v=>v===m)||items.find(v=>v.ready)||items[0])
     const options=Object.fromEntries(primary.map(v=>[v.id,v.displayName||v.name]))
     const draft=["q4_mtp","ling_mtp","drafting"].find(k=>k in fields)
+    const plan=m.draft
+    const auto=!plan?tr("自动（推荐）"):plan.enabled?tr("自动（{0}）",plan.name):tr("自动（关闭）")
+    const missing=plan&&!plan.ready&&draft&&(fields[draft]==="on"||fields[draft]==="auto"&&plan.enabled)
     function select(k:string,label:string,opts:Record<string,string>){
       return <div key={k}>{label}<Choice title={label} options={opts} disabled={busy} value={String(fields[k]??"")} set={v=>set(k,v===""?null:v)}/></div>
     }
@@ -130,8 +134,11 @@ export function ModelsPanel({visible,applied,status,model,choose,manage,pending,
             <Choice title={tr("对话上下文")} options={sizes.length?Object.fromEntries(sizes.map(n=>[n,contextSize(n)])):{"":tr("默认")}}
               value={String(context||"")} set={v=>setContext(m.id,Number(v))} disabled={busy||!m.ready||sizes.length<2}/>
           </div>
-          {draft&&select(draft,tr("预测草稿"),{auto:tr("自动（推荐）"),...draft==="drafting"?{mtp:"MTP"}:{on:tr("开启")},...draft!=="ling_mtp"?{dflash2:"DFlash2"}:{},off:tr("关闭")})}
+          {draft&&select(draft,tr("预测草稿"),{auto,...draft==="drafting"?{mtp:"MTP"}:{on:tr("开启")},...draft!=="ling_mtp"?{dflash2:"DFlash2"}:{},off:tr("关闭")})}
         </div>
+        {missing&&<small>{plan.bytes&&plan.bytes>0?
+          tr("加载模型时将自动下载 {0} 草稿文件（约 {1}）。",plan.name,diskSize(plan.bytes/1e9)):
+          tr("加载模型时将自动下载 {0} 草稿文件。",plan.name)}</small>}
         {fields.resourceProfile&&<div>{tr("电脑资源")}<div className="segments resources">{[["work",tr("为我的工作留出空间")],["performance",tr("全部性能")]].map(([id,title])=>
           <button key={id} type="button" aria-pressed={fields.resourceProfile===id} disabled={busy} className={fields.resourceProfile===id?"on":""} onClick={()=>set("resourceProfile",id)}>{title}</button>)}</div></div>}
         {("q4_loop" in fields||"ling_skip" in fields)&&<div className="form-pair">

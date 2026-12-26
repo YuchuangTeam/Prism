@@ -16,6 +16,12 @@ internal static class WebSearchTests {
     static string Rpc(object result)=>JsonSerializer.Serialize(new{jsonrpc="2.0",id=1,result});
     static object[] Text(string text)=>[new{type="text",text}];
     static void Parsing(){
+        var clean=WebTools.Article("""<header>Other</header><article><h1>News</h1><p>Body</p><div class="related">spam</div></article><footer>end</footer>""");
+        Check(clean.Contains("News")&&clean.Contains("Body")&&!clean.Contains("spam")&&!clean.Contains("Other"),"article excludes header and nearby recommendations");
+        var adjacent=PublicSearch.Parse("""<li class="b_algo"><h2><a href="https://example.org/1">One</a></h2></li><li><p>Wrong</p></li>""",true);
+        Check(adjacent.Single().Snippet=="","a missing snippet never borrows text from another result");
+        var blocks=SearchApi.Parse(new("exa"),Rpc(new{content=Text("Title: One\nURL: https://example.org/1\nText: A\nTitle: Two\nURL: https://example.org/2\nText: B")}));
+        Check(blocks.Count==2&&blocks[0].Snippet=="A"&&blocks[1].Snippet=="B","adjacent plain results have independent titles and snippets");
         string sse="event: message\r\ndata: {\"id\":1,\"method\":\"notice\"}\r\n\r\ndata: {\"id\":2,\"error\":{}}\r\n\r\ndata: ";
         string payload=string.Join("\n\n---\n\n",Enumerable.Range(0,11).Select(i=>
             $"Title: T{i}\nURL: https://example.org/{i}\nPublished: N/A\nHighlights:\n line 1\nline 2"));

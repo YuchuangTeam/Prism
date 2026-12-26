@@ -90,3 +90,66 @@ extern "C" __declspec(dllexport) int __stdcall PrismRead(wchar_t const* pdf,uint
         return kind;
     }catch(...){return -1;}
 }
+
+#include <winrt/Windows.Media.Editing.h>
+#include <winrt/Windows.Media.MediaProperties.h>
+#include <winrt/Windows.Storage.FileProperties.h>
+
+// Decode only the selected instant. No player, audio output or persistent media files.
+extern "C" __declspec(dllexport) int __stdcall PrismMediaFrame(wchar_t const* path, int atMs, int audio,
+    int64_t* duration, uint32_t* width, uint32_t* height, uint8_t* dst, uint32_t capacity) noexcept {
+    try{
+        using namespace Windows::Media::Editing;
+        init_apartment(apartment_type::multi_threaded);
+        struct cleanup{~cleanup(){uninit_apartment();}} guard;
+        auto file=StorageFile::GetFileFromPathAsync(path).get();
+        if(audio){
+            auto track=BackgroundAudioTrack::CreateFromFileAsync(file).get();
+            *duration=track.OriginalDuration().count()/10000;
+            auto props=track.GetAudioEncodingProperties();
+            *width=props.SampleRate();
+            *height=props.ChannelCount();
+            return 0;
+        }
+        auto clip=MediaClip::CreateFromFileAsync(file).get();
+        *duration=clip.OriginalDuration().count()/10000;
+        auto props=clip.GetVideoEncodingProperties();
+        *width=props.Width();
+        *height=props.Height();
+        if(atMs<0)return 0;
+        if(!*width||!*height||atMs>=*duration)return -2;
+        auto scale=std::min(1.0,1280.0/std::max(*width,*height));
+        MediaComposition project;
+        project.Clips().Append(clip);
+        auto stream=project.GetThumbnailAsync(std::chrono::milliseconds(atMs),
+            std::max(1,int(scale * (*width))),std::max(1,int(scale * (*height))),VideoFramePrecision::NearestFrame).get();
+        if(stream.Size()==0||stream.Size()>capacity)return -1;
+        auto count=uint32_t(stream.Size());
+        DataReader reader(stream.GetInputStreamAt(0));
+        if(reader.LoadAsync(count).get()!=count)return -1;
+        reader.ReadBytes(array_view<uint8_t>(dst,dst+count));
+        return int(count);
+    }catch(...){return -1;}
+}
+
+#include <winrt/Windows.Media.Transcoding.h>
+
+// Convert just the audio stream to speech PCM. Neither the player nor a microphone is opened.
+extern "C" __declspec(dllexport) int __stdcall PrismSpeechWave(wchar_t const* path,wchar_t const* target) noexcept {
+    try{
+        using namespace Windows::Media::MediaProperties;
+        using namespace Windows::Media::Transcoding;
+        init_apartment(apartment_type::multi_threaded);
+        struct cleanup{~cleanup(){uninit_apartment();}} guard;
+        auto input=StorageFile::GetFileFromPathAsync(path).get();
+        auto output=StorageFile::GetFileFromPathAsync(target).get();
+        MediaTranscoder transcoder;
+        transcoder.AlwaysReencode(true);
+        auto profile=MediaEncodingProfile::CreateWav(AudioEncodingQuality::Low);
+        profile.Audio(AudioEncodingProperties::CreatePcm(16000,1,16));
+        auto plan=transcoder.PrepareFileTranscodeAsync(input,output,profile).get();
+        if(!plan.CanTranscode())return -1;
+        plan.TranscodeAsync().get();
+        return 0;
+    }catch(...){return -1;}
+}

@@ -39,6 +39,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\stage\runtime\control\python\python.exe -B tests\model_removal.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\stage\runtime\control\python\python.exe -B tests\model_defaults.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\stage\runtime\node\node.exe tests\runtime-storage.mjs .\stage\runtime
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test Windows logic

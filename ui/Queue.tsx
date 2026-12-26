@@ -44,7 +44,7 @@ export function Queue({items,update,interrupt,editing,edit,paused,resume}:Props)
       </>:<>
         <span className="grow" title={text}>{text}</span>
         {!!files.length&&<small title={files.map(f=>f.name).join("、")}><Paperclip/>{files.length}</small>}
-        <button title={tr("如果正在回答，将停止当前回答并优先发送这条消息")} disabled={!!editing} onClick={()=>interrupt(id)}><CornerDownLeft/>{tr("插话")}</button>
+        <button title={tr("当前步骤结束后，优先发送这条消息")} disabled={!!editing} onClick={()=>interrupt(id)}><CornerDownLeft/>{tr("插话")}</button>
         <button aria-label={tr("编辑排队消息")} disabled={!!editing} onClick={()=>{setReplacement(text);edit(id)}}><PencilLine/></button>
         <button aria-label={tr("删除排队消息")} onClick={()=>update(items.filter(q=>q.id!==id))}><Trash2/></button>
       </>}

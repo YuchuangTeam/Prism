@@ -14,3 +14,7 @@ Prism 自有代码采用 [MIT](LICENSE)。第三方代码、二进制和资源�
 构建会省略 Strata Control 中可选的 `data/experimental-speed-projection` 资源。该资源有单独的 Qwen 许可。其他随包资源的许可和声明保留在 Control 目录中。用户下载的模型遵循各模型发布者的许可。
 
 发布二进制前，请核对所选版本的第三方许可和声明。升级依赖时也应重新检查资源及许可。
+
+## Python tool libraries
+
+The Windows installer includes the wheels pinned in `tools/libraries.json`, including QuickJS-NG, PyMySQL, pg8000, NumPy, pandas, requests, Matplotlib and Pillow. They are installed separately in `runtime/libraries` for Prism tools. Package metadata, licenses and third-party notices are distributed alongside each package in its `.dist-info` and library directories.
